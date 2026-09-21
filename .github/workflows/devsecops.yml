@@ -235,6 +235,7 @@ jobs:
 
       # Promote DEV -> QA (non-prod to non-prod). Crosses warning-mode SLSA gate at QA entry.
       - name: Promote to QA
+        if: false
         run: |
           jf apptrust version-promote devsecops-node-api "${APP_VERSION}" QA \
             --format=json | tee version-promote-qa.json
@@ -243,6 +244,7 @@ jobs:
 
       # Release to PROD. Crosses warning-mode SARIF gate (intentionally unsatisfied).
       - name: Release to PROD
+        if: false
         run: |
           jf apptrust version-release devsecops-node-api "${APP_VERSION}" \
             --format=json | tee version-release-prod.json
