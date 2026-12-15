@@ -6,7 +6,6 @@ name: DevSecOps CI
 
 on:
   push:
-    # customer-demo is a temporary development branch; remove it before merging to main.
     branches: [main]
   workflow_dispatch:
     inputs:
