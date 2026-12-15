@@ -98,6 +98,35 @@ body.cues .cue{display:block}
 .node.gate{background:var(--bg-card-feature);border:2px solid var(--accent-green)}
 .arrow{align-self:center;color:var(--text-secondary)}
 
+
+/* repo map */
+.repomap{background:var(--bg-secondary);border:1px solid var(--border-card);border-radius:8px;padding:14px;margin:14px 0}
+.repomap{overflow-x:auto}
+.repomap svg{width:100%;min-width:900px;height:auto;display:block}
+.repomap .bx{fill:var(--bg-card);stroke:var(--border-card);stroke-width:1.5}
+.repomap .vr{fill:rgba(28,58,110,.35);stroke:#2b5cab;stroke-width:1.5}
+.repomap .lc{fill:var(--bg-card-feature);stroke:var(--accent-green);stroke-width:1.5}
+.repomap .rm{fill:var(--bg-card-dark);stroke:var(--text-secondary);stroke-width:1.5}
+.repomap .ext{fill:none;stroke:var(--text-secondary);stroke-width:1.5;stroke-dasharray:4 4}
+.repomap .prj{fill:none;stroke:var(--accent-green);stroke-width:1.5;stroke-dasharray:7 5}
+.repomap .optb{fill:none;stroke:var(--amber);stroke-width:1.5;stroke-dasharray:5 4}
+.repomap text{fill:var(--text-primary);font-family:var(--sans);font-size:13px}
+.repomap .k{font-family:var(--mono);font-size:12px}
+.repomap .sub{fill:var(--text-secondary);font-size:12px}
+.repomap .hd{fill:var(--accent-green);font-weight:700;font-size:12px}
+.repomap .ar{stroke:var(--text-secondary);stroke-width:1.8;fill:none;marker-end:url(#ah)}
+.repomap .arg{stroke:var(--accent-green);stroke-width:2.2;fill:none;marker-end:url(#ahg)}
+.repomap .gate{fill:var(--accent-green)}
+.repomap .gt{fill:#0d1117;font-weight:800;font-size:10.5px}
+.repomap .num{fill:var(--accent-green);font-weight:800;font-size:12px}
+.repomap.noopt .opt{display:none}
+.repomap:not(.noopt) .npmtxt{display:none}
+.maptools{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;font-size:.85rem;color:var(--text-secondary)}
+.maptools label{cursor:pointer}
+.maplegend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px;font-size:.88rem;margin-top:10px}
+@media(max-width:980px){.maplegend{grid-template-columns:1fr}}
+.maplegend b{color:var(--accent-green)}
+
 /* stepper */
 .stepper{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px}
 @media(max-width:980px){.stepper{grid-template-columns:1fr}}
@@ -216,6 +245,78 @@ footer.page{padding:30px 0;color:var(--text-secondary);font-size:.8rem}
     <div class="node hl"><b>Promote</b>image DEV &rarr; QA &rarr; PROD</div><div class="arrow">&rarr;</div>
     <div class="node"><b>Deploy</b>pulled from PROD repo</div>
   </div>
+
+
+  <h3>The repositories</h3>
+  <div class="maptools"><label><input type="checkbox" id="optToggle"> Show the npm QA and PROD repositories (created only for the optional AppTrust example)</label></div>
+  <div class="repomap noopt" id="repomap">
+  <svg viewBox="0 0 1180 440" role="img" aria-label="Repository structure: remote and local repositories grouped by a virtual repository, and the DEV to QA to PROD promotion path for Docker images">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a0aec0"/></marker>
+      <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#40c057"/></marker>
+    </defs>
+    <rect class="prj" x="150" y="8" width="1020" height="424" rx="12"/>
+    <text class="hd" x="166" y="28">Project: devsecops</text>
+    <text class="sub" x="310" y="28">one boundary for repositories, builds, policies and permissions</text>
+    <text class="sub" x="10" y="52">Upstream</text>
+    <text class="sub" x="670" y="52">Stage repositories</text>
+
+    <!-- NPM row -->
+    <rect class="ext" x="10" y="82" width="125" height="48" rx="8"/>
+    <text x="72" y="103" text-anchor="middle">npmjs.org</text><text class="sub" x="72" y="119" text-anchor="middle">public registry</text>
+    <rect class="vr" x="165" y="58" width="446" height="92" rx="10"/>
+    <text class="k" x="177" y="75">devsecops-npm-virtual</text><text class="sub" x="340" y="75">virtual: developers and CI resolve here</text>
+    <rect class="rm" x="177" y="84" width="195" height="56" rx="8"><title>Remote: caches packages from npmjs.org</title></rect>
+    <text class="k" x="274" y="107" text-anchor="middle">devsecops-npm-remote</text><text class="sub" x="274" y="124" text-anchor="middle">remote &#183; cache</text>
+    <rect class="lc" x="384" y="84" width="215" height="56" rx="8"><title>Local: where CI publishes the package (DEV stage)</title></rect>
+    <text class="k" x="491" y="107" text-anchor="middle">devsecops-npm-dev-local</text><text class="sub" x="491" y="124" text-anchor="middle">local &#183; DEV &#183; published here</text>
+    <path class="ar" d="M135 106 L175 106"/><text class="num" x="148" y="98">1</text>
+    <text class="sub npmtxt" x="670" y="104">The npm package is a build output.</text>
+    <text class="sub npmtxt" x="670" y="120">It stays in DEV and is not promoted.</text>
+    <g class="opt">
+      <rect class="optb" x="670" y="84" width="215" height="56" rx="8"/>
+      <text class="k" x="777" y="107" text-anchor="middle">devsecops-npm-qa-local</text><text class="sub" x="777" y="124" text-anchor="middle">AppTrust example only</text>
+      <rect class="optb" x="925" y="84" width="215" height="56" rx="8"/>
+      <text class="k" x="1032" y="107" text-anchor="middle">devsecops-npm-prod-local</text><text class="sub" x="1032" y="124" text-anchor="middle">AppTrust example only</text>
+    </g>
+
+    <!-- Docker row -->
+    <rect class="ext" x="10" y="290" width="125" height="48" rx="8"/>
+    <text x="72" y="311" text-anchor="middle">Docker Hub</text><text class="sub" x="72" y="327" text-anchor="middle">public registry</text>
+    <rect class="vr" x="165" y="266" width="446" height="92" rx="10"/>
+    <text class="k" x="177" y="283">devsecops-docker-virtual</text><text class="sub" x="360" y="283">virtual: Dockerfile FROM and pulls</text>
+    <rect class="rm" x="177" y="292" width="195" height="56" rx="8"><title>Remote: caches base images from Docker Hub</title></rect>
+    <text class="k" x="274" y="315" text-anchor="middle">devsecops-docker-remote</text><text class="sub" x="274" y="332" text-anchor="middle">remote &#183; cache</text>
+    <rect class="lc" x="384" y="292" width="215" height="56" rx="8"><title>Local: where CI pushes the image (DEV stage)</title></rect>
+    <text class="k" x="491" y="315" text-anchor="middle">devsecops-docker-dev-local</text><text class="sub" x="491" y="332" text-anchor="middle">local &#183; DEV &#183; pushed here</text>
+    <path class="ar" d="M135 314 L175 314"/><text class="num" x="148" y="306">1</text>
+
+    <rect class="lc" x="670" y="292" width="215" height="56" rx="8"><title>Local: QA stage</title></rect>
+    <text class="k" x="777" y="315" text-anchor="middle">devsecops-docker-qa-local</text><text class="sub" x="777" y="332" text-anchor="middle">local &#183; QA</text>
+    <rect class="lc" x="925" y="292" width="215" height="56" rx="8"><title>Local: PROD stage</title></rect>
+    <text class="k" x="1032" y="315" text-anchor="middle">devsecops-docker-prod-local</text><text class="sub" x="1032" y="332" text-anchor="middle">local &#183; PROD</text>
+
+    <path class="arg" d="M599 320 L668 320"/>
+    <rect class="gate" x="614" y="286" width="52" height="20" rx="10"/><text class="gt" x="640" y="300" text-anchor="middle">GATE</text>
+    <text class="num" x="636" y="342">3</text>
+    <path class="arg" d="M885 320 L923 320"/><text class="num" x="900" y="342">4</text>
+
+    <text class="num" x="491" y="388" text-anchor="middle">2 &#8593; CI pushes the image</text>
+
+    <path class="ar" d="M1032 348 L1032 384"/><text class="num" x="1044" y="372">5</text>
+    <rect class="bx" x="925" y="386" width="215" height="34" rx="8"/>
+    <text x="1032" y="408" text-anchor="middle">Deploy: pulls from PROD</text>
+  </svg>
+  <div class="maplegend">
+    <div><b>1</b> Remote repositories proxy and cache the public registries.</div>
+    <div><b>2</b> CI publishes to the DEV local repositories, which sit inside the virtual.</div>
+    <div><b>3</b> After the Xray gate passes, the image is promoted (copied) DEV to QA.</div>
+    <div><b>4</b> Then QA to PROD, with its signed provenance.</div>
+    <div><b>5</b> The deploy step pulls from the PROD repository.</div>
+    <div><span style="color:#2b5cab">&#9632;</span> Developers and CI always go through the <b style="color:#fff">virtual</b>: one URL, local first, then the cache.</div>
+  </div>
+  </div>
+  <div class="cue">JPD: <b>Administration &rarr; Repositories</b> with the <code>devsecops</code> project selected. Open <code>devsecops-docker-virtual</code> and show its two included repositories. Then walk the stage repos left to right. "The stage a package is in is the repository it is in."</div>
 
   <h3>What you already know</h3>
   <p class="muted">Repositories are the part you have used for years. The pattern here is the same one, applied to a pipeline.</p>
@@ -548,6 +649,13 @@ const PHASES=[
   function show(i){[...box.children].forEach((b,j)=>b.classList.toggle("on",i===j)); det.innerHTML='<h3>'+PHASES[i].n+': '+PHASES[i].t+'</h3>'+PHASES[i].body;}
   PHASES.forEach((p,i)=>{const d=document.createElement("div"); d.className="phase"; d.tabIndex=0; d.innerHTML='<div class="n">'+p.n.toUpperCase()+'</div><b>'+p.t+'</b><div class="muted" style="font-size:.8rem;margin-top:4px">Gate: '+p.gate+'</div>'; d.onclick=()=>show(i); d.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();show(i)}}; box.appendChild(d);});
   show(0);
+})();
+
+
+/* ---------- repo map toggle ---------- */
+(function(){
+  const t=document.getElementById("optToggle"), m=document.getElementById("repomap");
+  if(t&&m) t.onchange=()=>{m.classList.toggle("noopt",!t.checked);};
 })();
 
 /* ---------- controls: path, cues, print, nav ---------- */
