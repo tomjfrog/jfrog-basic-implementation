@@ -32,7 +32,7 @@ Runs `jf audit --sca` against the committed `package-lock.json`. No install, ima
 
 Runs only if the CI job, including the Xray gate, succeeded. It copies the exact build from DEV to QA, then from QA to PROD (`jf rt build-promote --copy=true`), then pulls the image from the **PROD repository** as the stand-in for a real deployment. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
 
-It is a separate file called from CI so the same workflow can be run by hand to re-promote an earlier passing build (**Actions, DevSecOps Promote and Deploy, Run workflow**, enter the build number).
+It is a separate file called from CI so the same workflow can be run by hand to re-promote an earlier build (**Actions, DevSecOps Promote and Deploy, Run workflow**, enter the build number). Its first step re-runs the Xray gate (`jf build-scan --fail=true`) for that build, so a build that failed the gate cannot be promoted by hand.
 
 ### Demonstrating a blocked promotion
 

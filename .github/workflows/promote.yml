@@ -1,6 +1,6 @@
 # DevSecOps Promote and Deploy — moves a gated build through QA and PROD.
-# Called by devsecops.yml after the Xray gate passes, or run by hand to
-# promote an earlier build that already passed.
+# Called by devsecops.yml after the Xray gate passes, or run by hand to promote an
+# earlier build. Either way the first step re-runs the Xray gate for that build.
 name: DevSecOps Promote and Deploy
 
 on:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       build_number:
-        description: "Build number to promote (the CI run number of a build that passed the Xray gate)."
+        description: "Build number to promote (the CI run number). The Xray gate is re-checked and a failing build is refused."
         required: true
         type: string
 
@@ -39,6 +39,15 @@ jobs:
         with:
           oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
           oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      # Re-check the gate here, not just in CI. This workflow can also be run by hand
+      # with any build number, so it must refuse a build that fails the Xray policy.
+      # Exit code 3 (a fail_build rule matched) stops the job before anything is copied.
+      - name: Verify the build passes the Xray gate
+        run: |
+          jf build-scan "${BUILD_NAME}" "${BUILD_NUMBER}" \
+            --project="${JF_PROJECT}" \
+            --fail=true
 
       # A build promotion targets one repository, so each package type is promoted
       # separately. --copy=true leaves the DEV artifacts in place; DEV retention is

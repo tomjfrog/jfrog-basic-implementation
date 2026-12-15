@@ -292,7 +292,7 @@ create_watch "${GATE_WATCH}" "{
 # scope. No cron expression, so it only runs when triggered by hand, and it stays
 # disabled. Preview first:
 #   jf api --server-id "$SID" -X POST \
-#     "/artifactory/api/cleanup/packages/policies/${CLEANUP_POLICY}/run?dryRun=true"
+#     "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
 CLEANUP_POLICY="${PROJECT}-dev-cleanup"
 if jf_api "/artifactory/api/cleanup/packages/policies/${CLEANUP_POLICY}" 2>/dev/null | jq -e '.key' >/dev/null 2>&1; then
   log "Cleanup policy ${CLEANUP_POLICY} already exists"
