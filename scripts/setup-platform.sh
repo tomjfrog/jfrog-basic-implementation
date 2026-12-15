@@ -382,6 +382,40 @@ ensure_docker_base_waivers "6" "block-unlicensed" "8"
 ensure_docker_base_waivers "5" "block-immature" "14"
 ensure_docker_base_waivers "4" "block-critical-cves" "3"
 
+# Demo-only waiver: the "inject_vulnerable_dependency" CI switch adds minimist@1.2.5
+# (Critical CVE-2021-44906). Without a waiver, Curation blocks it at install and the run
+# never reaches the Xray build gate. Waives that single version, nothing else.
+ensure_npm_demo_waiver() {
+  local policy_id="$1" policy_name="$2" condition_id="$3"
+
+  log "Ensuring minimist@1.2.5 demo waiver on ${policy_name}..."
+  local cur payload
+  cur=$(jf_api "/xray/api/v1/curation/policies/${policy_id}" 2>/dev/null || echo '{}')
+  payload=$(echo "$cur" | jq \
+    --arg name "$policy_name" \
+    --arg cond "$condition_id" \
+    --arg reason "Demo: lets the Xray build gate demonstrate a blocked promotion (minimist 1.2.5)" \
+    '{
+      name: $name,
+      scope: "all_repos",
+      policy_action: "block",
+      condition_id: $cond,
+      waiver_request_config: "auto_approved",
+      waivers: (
+        (.waivers // [])
+        | map(select(.id != null) | {id, pkg_type, pkg_name, all_versions, pkg_versions, justification})
+        | . + [{pkg_type: "npm", pkg_name: "minimist", all_versions: false, pkg_versions: ["1.2.5"], justification: $reason}]
+        | unique_by(.pkg_name)
+      )
+    }')
+  jf_api -X PUT "/xray/api/v1/curation/policies/${policy_id}" \
+    -H "Content-Type: application/json" \
+    -d "$payload" >/dev/null
+}
+
+ensure_npm_demo_waiver "4" "block-critical-cves" "3"
+
+
 # --- 8. Seed approved base image into docker-dev-local ---
 # CI OIDC identities can read dev-local but may not pull uncached images through
 # the curated remote. The virtual repo checks dev-local first, so seeding here

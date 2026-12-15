@@ -36,7 +36,7 @@ It is a separate file called from CI so the same workflow can be run by hand to 
 
 ### Demonstrating a blocked promotion
 
-Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true. The run adds `minimist@1.2.5` (Critical CVE-2021-44906) before install. Tests pass and artifacts are published to DEV, but the build scan fails, the job fails, and **Promote and deploy** is skipped. The artifacts stay in DEV, which is where the retention policy below applies.
+Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true. The run adds `minimist@1.2.5` (Critical CVE-2021-44906) before install. On an instance that also has Curation, that package is blocked at install unless waived; `setup-platform.sh` adds a waiver for exactly that version in the sandbox so the run reaches the Xray gate. Tests pass and artifacts are published to DEV, but the build scan fails, the job fails, and **Promote and deploy** is skipped. The artifacts stay in DEV, which is where the retention policy below applies.
 
 ---
 
@@ -153,8 +153,8 @@ The dependency set (`json5`, `moment`, `semver`) intentionally includes older ve
 
 ## Notes
 
-* **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. The CI and promote workflows have not run yet. Confirm that a normal build passes the Critical gate, since a Critical advisory in the base image or dependencies would fail it.
-* **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them. Customers without a Curation entitlement can use a plain remote repository.
+* **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. A normal run passes the gate end to end (build, QA, PROD, deploy), and the injected-dependency run is stopped by the gate with promotion skipped. Base-image findings are excluded from the gate by Skip base image, which needs Base Image Detection to be active.
+* **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them, plus a one-version waiver for `minimist@1.2.5` used by the blocked-run demo. Customers without a Curation entitlement can use a plain remote repository.
 * **Build promotion status:** `jf rt build-promote` also records a promotion status on the build. It is not used here for the reason above. `--source-repo` also failed on this project-scoped build with "Unable to find artifacts of build".
 * **Evidence on promotion:** whether evidence attached in DEV is visible on the promoted copies has not been verified.
 * **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.
