@@ -30,7 +30,7 @@ Runs `jf audit --sca` against the committed `package-lock.json`. No install, ima
 
 ### DevSecOps Promote and Deploy
 
-Runs only if the CI job, including the Xray gate, succeeded. It copies the exact build from DEV to QA, then from QA to PROD (`jf rt build-promote --copy=true`), then pulls the image from the **PROD repository** as the stand-in for a real deployment. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
+Runs only if the CI job, including the Xray gate, succeeded. It copies the exact build from DEV to QA, then from QA to PROD (`scripts/promote-build.sh`, an AQL-based `jf rt copy` that selects a build's files by their `build.name` and `build.number` properties), then pulls the image from the **PROD repository** as the stand-in for a real deployment. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
 
 It is a separate file called from CI so the same workflow can be run by hand to re-promote an earlier build (**Actions, DevSecOps Promote and Deploy, Run workflow**, enter the build number). Its first step re-runs the Xray gate (`jf build-scan --fail=true`) for that build, so a build that failed the gate cannot be promoted by hand.
 
@@ -47,7 +47,7 @@ Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true.
 | OIDC instead of access tokens | Short-lived credentials, nothing to rotate or leak | Self-hosted JPD must be reachable from GitHub, or use self-hosted runners |
 | Virtual repository in front of local and remote | One URL for developers and CI; remote cache protects against upstream outages | Add more remotes or local repos as teams grow |
 | One JFrog Project | Scopes repos, builds, policies and permissions for a team | Many teams on one instance usually means one Project each |
-| Build-info as the unit of promotion | Promotes exactly what was built and scanned, across package types | Release Bundles and AppTrust add signed, versioned releases (separate entitlement) |
+| Build number as the unit of promotion | Promotes exactly what was built and scanned, across package types. Copy by build properties, because `jf rt build-promote` sends a whole build to one repo and this build holds npm and Docker files. | Release Bundles and AppTrust add signed, versioned releases (separate entitlement) |
 | Gate on Critical only | Gives a blocking control without stopping every build on day one | Tighten to High, add license policies, or require a fix to be available |
 | Shift-left is report-only | See the findings before enforcing | Switch `--fail=false` to `--fail=true` once triaged |
 | Promote by copy | Audit trail stays intact; retention is applied per stage | Use move to keep DEV small |
@@ -155,5 +155,6 @@ The dependency set (`json5`, `moment`, `semver`) intentionally includes older ve
 
 * **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. The CI and promote workflows have not run yet. Confirm that a normal build passes the Critical gate, since a Critical advisory in the base image or dependencies would fail it.
 * **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them. Customers without a Curation entitlement can use a plain remote repository.
+* **Build promotion status:** `jf rt build-promote` also records a promotion status on the build. It is not used here for the reason above. `--source-repo` also failed on this project-scoped build with "Unable to find artifacts of build".
 * **Evidence on promotion:** whether evidence attached in DEV is visible on the promoted copies has not been verified.
 * **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.

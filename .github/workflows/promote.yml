@@ -31,6 +31,9 @@ jobs:
     name: Promote DEV to QA
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup JFrog CLI
         uses: jfrog/setup-jfrog-cli@v5
         env:
@@ -49,26 +52,15 @@ jobs:
             --project="${JF_PROJECT}" \
             --fail=true
 
-      # A build promotion targets one repository, so each package type is promoted
-      # separately. --copy=true leaves the DEV artifacts in place; DEV retention is
-      # handled by the cleanup policy, not by promotion.
+      # Copies exactly this build's artifacts, one repository pair at a time, selecting
+      # them by their build.name / build.number properties (see scripts/promote-build.sh).
+      # The copy leaves the DEV artifacts in place; DEV retention is handled by the
+      # cleanup policy, not by promotion.
       - name: Promote npm package to QA
-        run: |
-          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-npm-qa-local \
-            --source-repo=devsecops-npm-dev-local \
-            --copy=true \
-            --status="QA" \
-            --comment="Passed Xray build gate" \
-            --project="${JF_PROJECT}"
+        run: scripts/promote-build.sh devsecops-npm-dev-local devsecops-npm-qa-local
 
       - name: Promote Docker image to QA
-        run: |
-          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-docker-qa-local \
-            --source-repo=devsecops-docker-dev-local \
-            --copy=true \
-            --status="QA" \
-            --comment="Passed Xray build gate" \
-            --project="${JF_PROJECT}"
+        run: scripts/promote-build.sh devsecops-docker-dev-local devsecops-docker-qa-local
 
       - name: Summarize
         run: |
@@ -84,6 +76,9 @@ jobs:
     # unattended until reviewers are configured.
     environment: production
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Setup JFrog CLI
         uses: jfrog/setup-jfrog-cli@v5
         env:
@@ -94,22 +89,10 @@ jobs:
           oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
 
       - name: Promote npm package to PROD
-        run: |
-          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-npm-prod-local \
-            --source-repo=devsecops-npm-qa-local \
-            --copy=true \
-            --status="PROD" \
-            --comment="Approved for production" \
-            --project="${JF_PROJECT}"
+        run: scripts/promote-build.sh devsecops-npm-qa-local devsecops-npm-prod-local
 
       - name: Promote Docker image to PROD
-        run: |
-          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-docker-prod-local \
-            --source-repo=devsecops-docker-qa-local \
-            --copy=true \
-            --status="PROD" \
-            --comment="Approved for production" \
-            --project="${JF_PROJECT}"
+        run: scripts/promote-build.sh devsecops-docker-qa-local devsecops-docker-prod-local
 
       # Stand-in for a real deploy (Helm, kubectl, ECS, and so on): pull the exact
       # image the pipeline promoted from the PROD repository, never from DEV.
