@@ -23,19 +23,41 @@ permissions:
 env:
   JF_PROJECT: ${{ vars.JF_PROJECT }}
   BUILD_NAME: devsecops-node-api
-  BUILD_NUMBER: ${{ github.run_number }}
-  APP_VERSION: 1.0.${{ github.run_number }}
-  IMAGE: ${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-dev-local/devsecops-node-api:${{ github.run_number }}
   BASE_IMAGE: ${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-dev-local/library/node:20-alpine
 
 jobs:
   build:
     name: Build, scan, and publish
     runs-on: ubuntu-latest
+    outputs:
+      build_number: ${{ steps.identity.outputs.build_number }}
     steps:
       # Source checkout — required for jf rt build-add-git and npm test.
       - name: Checkout
         uses: actions/checkout@v4
+
+      # Build identity: build number, npm version and image tag. github.run_number stays
+      # the same when a run is re-run, which would republish the same npm version and
+      # Docker tag (a 409), so later attempts get a suffix. First attempts are unchanged:
+      # build 21, version 1.0.21, tag 21. A second attempt is 21.2, 1.0.21-r2, tag 21.2.
+      - name: Derive build identity
+        id: identity
+        env:
+          REGISTRY: ${{ vars.JF_DOCKER_REGISTRY }}
+        run: |
+          if [ "${GITHUB_RUN_ATTEMPT}" = "1" ]; then
+            BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+            APP_VERSION="1.0.${GITHUB_RUN_NUMBER}"
+          else
+            BUILD_NUMBER="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            APP_VERSION="1.0.${GITHUB_RUN_NUMBER}-r${GITHUB_RUN_ATTEMPT}"
+          fi
+          {
+            echo "BUILD_NUMBER=${BUILD_NUMBER}"
+            echo "APP_VERSION=${APP_VERSION}"
+            echo "IMAGE=${REGISTRY}/devsecops-docker-dev-local/devsecops-node-api:${BUILD_NUMBER}"
+          } >> "$GITHUB_ENV"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
 
       # Node runtime for npm test (dependencies resolved via jf npm, not npmjs.org).
       - name: Setup Node.js
@@ -62,8 +84,10 @@ jobs:
 
       # Materialize the evidence signing key outside the repo so it is never packed by npm publish.
       - name: Setup evidence signing key
+        env:
+          EVIDENCE_PRIVATE_KEY: ${{ secrets.EVIDENCE_PRIVATE_KEY }}
         run: |
-          printf '%s\n' "${{ secrets.EVIDENCE_PRIVATE_KEY }}" > "${RUNNER_TEMP}/evidence.key"
+          printf '%s\n' "${EVIDENCE_PRIVATE_KEY}" > "${RUNNER_TEMP}/evidence.key"
           chmod 600 "${RUNNER_TEMP}/evidence.key"
           openssl pkey -in "${RUNNER_TEMP}/evidence.key" -check -noout
           echo "EVIDENCE_KEY_PATH=${RUNNER_TEMP}/evidence.key" >> "$GITHUB_ENV"
@@ -249,7 +273,7 @@ jobs:
     needs: build
     uses: ./.github/workflows/promote.yml
     with:
-      build_number: ${{ github.run_number }}
+      build_number: ${{ needs.build.outputs.build_number }}
     secrets: inherit
     permissions:
       id-token: write

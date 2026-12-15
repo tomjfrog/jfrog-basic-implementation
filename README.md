@@ -131,7 +131,7 @@ Required repository secret:
 |-------|------|
 | GitHub, Actions | The three workflows, the gate result in the job summary, and the promote job |
 | Artifactory, `devsecops-npm-dev-local` | Published npm package and its signed test-results evidence |
-| Artifactory, `devsecops-docker-dev-local` | Docker image tagged with the run number, with SLSA provenance evidence |
+| Artifactory, `devsecops-docker-dev-local` | Docker image tagged with the run number (a re-run adds an attempt suffix, for example `21.2`), with SLSA provenance evidence |
 | Artifactory, `devsecops-docker-qa-local` and `-prod-local` | The promoted image after a passing run, with its SLSA provenance on the Evidence tab |
 | Artifactory, Builds, `devsecops-node-api` | Build-info with npm and Docker modules |
 | Xray, Violations | Build-scan findings. A failed gate shows the Critical violation. |
@@ -157,6 +157,6 @@ The dependency set (`json5`, `moment`, `semver`) intentionally includes older ve
 
 * **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. A normal run passes the gate end to end (build, QA, PROD, deploy), and the injected-dependency run is stopped by the gate with promotion skipped. Base-image findings are excluded from the gate by Skip base image, which needs Base Image Detection to be active.
 * **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them, plus a one-version waiver for `minimist@1.2.5` used by the blocked-run demo. Customers without a Curation entitlement can use a plain remote repository.
-* **Promotion is by tag:** `docker-promote` selects the image by tag (the run number), not by build. Tags are mutable, so the promote workflow re-runs the Xray gate on the same build number first. `docker-promote` has no dry-run. Always pass `--source-tag`; without it every tag of the image is promoted.
+* **Promotion is by tag:** `docker-promote` selects the image by tag (the run number, with an attempt suffix on re-runs), not by build. Tags are mutable, so the promote workflow re-runs the Xray gate on the same build number first. `docker-promote` has no dry-run. Always pass `--source-tag`; without it every tag of the image is promoted.
 * **Evidence on promotion (verified on the sandbox):** the signed SLSA provenance on the DEV image is copied with it by `jf rt docker-promote --copy=true`. The copy has its own evidence file in the target repository's `.evidence` folder and still reports as verified, including when the image is retagged. Not yet verified: what happens to the promoted copy's evidence if the DEV image is later deleted by the cleanup policy, and the `--copy=false` (move) behavior.
 * **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.
