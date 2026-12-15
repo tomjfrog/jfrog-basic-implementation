@@ -2,17 +2,18 @@
 
 A small Express service that ships as both an npm package and a Docker image. It demonstrates a basic, solid JFrog implementation on [tomjpd2.jfrog.io](https://tomjpd2.jfrog.io) using the **`devsecops`** JFrog Project and three GitHub Actions workflows.
 
-Entitlements used: **Artifactory, Xray (SCA), Projects, Evidence.** The demo deliberately does not depend on AppTrust or JFrog Advanced Security (Contextual Analysis, secrets, SAST). Curation appears only in the sandbox setup (see [Notes](#notes)).
+Entitlements used: **Artifactory, Xray (SCA), Projects, Evidence.** The main demo deliberately does not depend on AppTrust or JFrog Advanced Security (Contextual Analysis, secrets, SAST). Curation appears only in the sandbox setup (see [Notes](#notes)). An **optional AppTrust example** shows where AppTrust picks up from this pipeline; it needs an AppTrust entitlement and is off by default (see [Optional: AppTrust example](#optional-apptrust-example)).
 
-All three workflows authenticate to JFrog with GitHub OIDC, so no long-lived JFrog credential is stored in GitHub. The CI workflow also uses one repository secret for evidence signing (`EVIDENCE_PRIVATE_KEY`).
+All workflows authenticate to JFrog with GitHub OIDC, so no long-lived JFrog credential is stored in GitHub. The CI workflow also uses one repository secret for evidence signing (`EVIDENCE_PRIVATE_KEY`).
 
-## The three workflows
+## The workflows
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
 | Shift Left Security | `shift-left.yml` | Push to `FEAT-*`, manual | Xray SCA audit from the lockfile, about a minute, report-only |
 | DevSecOps CI | `devsecops.yml` | Push to `main`, manual | Build, test, publish to DEV, attach evidence, scan, **gate** |
 | DevSecOps Promote and Deploy | `promote.yml` | Called by CI after the gate passes, or manual | Promote the Docker image DEV to QA to PROD, then deploy from PROD |
+| DevSecOps AppTrust Release (optional) | `apptrust.yml` | Called by CI when `promotion=apptrust`, or manual | Alternate to the row above: create an AppTrust application version and promote it through evidence gates |
 
 ### Shift Left Security
 
@@ -41,6 +42,34 @@ Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true.
 ### Provenance follows the image
 
 The CI run attests SLSA build provenance for the image (`actions/attest-build-provenance`), and `setup-jfrog-cli` ingests it into Artifactory as signed Evidence on the image. When the image is promoted, the evidence is copied with it. In QA and PROD, open the image in the repository tree, then the **Evidence** tab, to see the same `slsa-provenance` predicate, still verified. That lets a deploy step or an auditor verify where the PROD image came from without going back to DEV. (Evidence is part of the Artifactory platform; it does not require AppTrust.)
+
+---
+
+## Optional: AppTrust example
+
+The basic pipeline above is a complete, working DevSecOps flow. AppTrust picks up where it stops: instead of promoting one image by tag, it creates an **application version** from the build-info (the npm package and the image together), then promotes that version through stages whose **gates** require evidence.
+
+**How to run it:** run **DevSecOps CI** manually and set **promotion** to `apptrust`. CI builds, scans and gates exactly as before. Then the `apptrust` job runs *instead of* the basic promote job, so the two never promote the same build. A normal push always uses the basic path.
+
+| | Basic path | AppTrust path |
+|---|---|---|
+| Unit promoted | The OCI image, selected by tag | An application version: npm package and image from one build |
+| Promotion control | The Xray gate before promotion | The Xray gate, then Unified Policy gates at each stage |
+| Evidence | Travels with the image, nothing enforces it | Required: the gates check that specific evidence exists |
+| Record | Build-info and the image's properties | A versioned release with an evaluation per stage |
+
+**The gates** (created by `scripts/setup-apptrust.sh`, all in the `devsecops` project):
+
+| Gate | Mode | Requires |
+|------|------|----------|
+| QA entry | **Warning** | SLSA provenance on the image, and test-results evidence on the npm package |
+| PROD release | **Block** | The same two pieces of evidence |
+
+Both come from the basic pipeline, so a normal run passes every gate. QA entry only warns, so a missing item shows up in the promote evaluation without stopping the run. PROD release blocks.
+
+**Show a blocked release:** run CI with `promotion=apptrust` and **skip_test_evidence** set to true. The npm package is published without its test-results evidence. QA entry promotes with a `warn` decision (the evaluation names the unmet test-results gate), and then **Release to PROD** is refused by the release gate. The step fails, the deploy step is skipped, and the image never reaches the PROD repository.
+
+**Setup and entitlement:** run `scripts/setup-apptrust.sh` once. It is idempotent and never deletes anything. It creates the npm QA and PROD repositories mapped to the QA and PROD stages, enables QA as a promotion stage, creates the `devsecops-node-api` application, and creates the rules and policies above. It requires an AppTrust entitlement, which the target customer does not currently have, so treat this as a reference for what an upgrade would add.
 
 ---
 
@@ -103,6 +132,7 @@ Xray policies and watches: `devsecops-observe-only-policy` (High+, report only) 
 * **Shift Left Security:** push to a `FEAT-*` branch, or run it manually from the Actions tab.
 * **DevSecOps CI:** push to `main`, or run it manually (optionally with the vulnerable dependency switch).
 * **Promote and Deploy:** runs automatically after a passing CI run, or manually with a build number.
+* **AppTrust example (optional):** run CI manually with `promotion` set to `apptrust`. Run `scripts/setup-apptrust.sh` first.
 
 Provision the platform first with `scripts/setup-platform.sh` (idempotent, needs the `jf` CLI configured for the sandbox).
 
@@ -133,6 +163,7 @@ Required repository secret:
 | Artifactory, `devsecops-npm-dev-local` | Published npm package and its signed test-results evidence |
 | Artifactory, `devsecops-docker-dev-local` | Docker image tagged with the run number (a re-run adds an attempt suffix, for example `21.2`), with SLSA provenance evidence |
 | Artifactory, `devsecops-docker-qa-local` and `-prod-local` | The promoted image after a passing run, with its SLSA provenance on the Evidence tab |
+| AppTrust, `devsecops-node-api` (optional example) | The application version, its stage, and the QA entry and PROD release evaluations |
 | Artifactory, Builds, `devsecops-node-api` | Build-info with npm and Docker modules |
 | Xray, Violations | Build-scan findings. A failed gate shows the Critical violation. |
 | Administration, Retention Policies | `devsecops-dev-cleanup` and its dry-run results |
