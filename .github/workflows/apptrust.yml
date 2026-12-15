@@ -77,10 +77,12 @@ jobs:
       # evidence on the npm package. A missing item is reported but does not stop promotion.
       - name: Promote to QA
         run: |
+          set -o pipefail
           jf apptrust version-promote "${APP_KEY}" "${APP_VERSION}" QA \
             --format=json | tee version-promote-qa.json
           {
             echo "### AppTrust: ${APP_KEY} ${APP_VERSION} promoted to QA"
+            echo "Entry gate decision: $(jq -r '.evaluations.entry_gate.decision' version-promote-qa.json) (warn = evidence missing, promotion continued)"
             echo '```json'
             cat version-promote-qa.json
             echo '```'
@@ -90,8 +92,20 @@ jobs:
       # this step fails and nothing reaches PROD.
       - name: Release to PROD
         run: |
-          jf apptrust version-release "${APP_KEY}" "${APP_VERSION}" \
-            --format=json | tee version-release-prod.json
+          set -o pipefail
+          # Without pipefail the pipe to tee would hide a failed release.
+          if ! jf apptrust version-release "${APP_KEY}" "${APP_VERSION}" \
+              --format=json 2>version-release.err | tee version-release-prod.json; then
+            cat version-release.err >&2
+            {
+              echo "### AppTrust: PROD release BLOCKED for ${APP_KEY} ${APP_VERSION}"
+              echo "A release gate in block mode was not satisfied. Nothing was copied to PROD."
+              echo '```'
+              cat version-release.err
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           {
             echo "### AppTrust: ${APP_KEY} ${APP_VERSION} released to PROD"
             echo '```json'
