@@ -62,7 +62,7 @@ Two controls keep a shared instance from filling up:
 * **Cleanup policy** `devsecops-dev-cleanup`, created by `scripts/setup-platform.sh`: deletes DEV-stage npm and Docker packages in this project older than 30 days, always keeping the 3 newest versions. It is created **disabled with no schedule**. Preview with a dry run before running it:
 
   ```bash
-  jf api -X POST "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
+  jf api -X PUT "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
   ```
 
   In the UI: **Administration, Artifactory Settings, Retention Policies**. Requires Artifactory 7.111 or later for the `*InDays` criteria.
@@ -153,7 +153,7 @@ The dependency set (`json5`, `moment`, `semver`) intentionally includes older ve
 
 ## Notes
 
-* **Not exercised yet:** the gate policy, the gate watch, the cleanup policy and the promote workflow were written against current JFrog documentation but have not been run against the sandbox. Confirm that a normal build passes the Critical gate, since a Critical advisory in the base image or dependencies would fail it.
+* **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. The CI and promote workflows have not run yet. Confirm that a normal build passes the Critical gate, since a Critical advisory in the base image or dependencies would fail it.
 * **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them. Customers without a Curation entitlement can use a plain remote repository.
 * **Evidence on promotion:** whether evidence attached in DEV is visible on the promoted copies has not been verified.
 * **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.

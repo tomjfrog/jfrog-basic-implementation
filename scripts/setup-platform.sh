@@ -36,8 +36,14 @@ else
 fi
 
 # --- 2. Repositories ---
+# Repository PUT returns 400 when the key exists, so skip repos that are already there.
+repo_exists() {
+  jf_api "/artifactory/api/repositories/$1" 2>/dev/null | jq -e '.key' >/dev/null 2>&1
+}
+
 create_remote_npm() {
   local key="$1"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -52,6 +58,7 @@ create_remote_npm() {
 
 create_remote_docker() {
   local key="$1"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -67,6 +74,7 @@ create_remote_docker() {
 
 create_local() {
   local key="$1" pkg="$2"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -79,6 +87,7 @@ create_local() {
 
 create_virtual() {
   local key="$1" pkg="$2" repos_json="$3"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -289,9 +298,10 @@ create_watch "${GATE_WATCH}" "{
 # --- 6. Retention: DEV cleanup policy (created disabled, manual run only) ---
 # Deletes DEV-stage npm and Docker packages older than 30 days, always keeping the
 # 3 most recent versions. Promoted copies live in QA and PROD repos and are out of
-# scope. No cron expression, so it only runs when triggered by hand, and it stays
+# scope. includedProjects stays empty: a project-level policy (projectKey) rejects it.
+# No cron expression, so it only runs when triggered by hand, and it stays
 # disabled. Preview first:
-#   jf api --server-id "$SID" -X POST \
+#   jf api --server-id "$SID" -X PUT \
 #     "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
 CLEANUP_POLICY="${PROJECT}-dev-cleanup"
 if jf_api "/artifactory/api/cleanup/packages/policies/${CLEANUP_POLICY}" 2>/dev/null | jq -e '.key' >/dev/null 2>&1; then
@@ -312,11 +322,12 @@ else
         \"repos\": [\"${PROJECT}-npm-dev-local\", \"${PROJECT}-docker-dev-local\"],
         \"includedPackages\": [\"**\"],
         \"includedStages\": [\"DEV\"],
+        \"includedProjects\": [],
         \"includeAllStages\": false,
         \"createdBeforeInDays\": 30,
         \"keepLastNVersions\": 3
       }
-    }" || log "Cleanup policy create failed; check Artifactory version (7.111+ for *InDays) and scope"
+    }" || { log "Cleanup policy create failed; check Artifactory version (7.111+ for *InDays) and scope"; exit 1; }
 fi
 
 
