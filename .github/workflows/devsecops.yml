@@ -1,6 +1,7 @@
 # DevSecOps CI — build, validate, publish, and gate (tomjpd2).
-# Publishes artifacts to DEV, scans the build with Xray, and only then hands off
-# to the reusable Promote and Deploy workflow. A failing Xray gate stops promotion.
+# Publishes artifacts to DEV, scans the build with Xray, and only then hands off to a
+# reusable promotion workflow: promote.yml (default) or apptrust.yml (optional example).
+# A failing Xray gate stops promotion.
 name: DevSecOps CI
 
 on:
@@ -11,6 +12,19 @@ on:
     inputs:
       inject_vulnerable_dependency:
         description: "Demo: add a Critical-CVE dependency so the Xray gate fails and promotion is skipped."
+        required: false
+        default: false
+        type: boolean
+      promotion:
+        description: "How to promote after the gate: basic (docker-promote, no extra entitlement) or apptrust (AppTrust example, needs the entitlement)."
+        required: false
+        default: basic
+        type: choice
+        options:
+          - basic
+          - apptrust
+      skip_test_evidence:
+        description: "AppTrust demo: do not attach test-results evidence, so the PROD release gate blocks (QA entry only warns)."
         required: false
         default: false
         type: boolean
@@ -31,6 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build_number: ${{ steps.identity.outputs.build_number }}
+      app_version: ${{ steps.identity.outputs.app_version }}
     steps:
       # Source checkout — required for jf rt build-add-git and npm test.
       - name: Checkout
@@ -58,6 +73,7 @@ jobs:
             echo "IMAGE=${REGISTRY}/devsecops-docker-dev-local/devsecops-node-api:${BUILD_NUMBER}"
           } >> "$GITHUB_ENV"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
 
       # Node runtime for npm test (dependencies resolved via jf npm, not npmjs.org).
       - name: Setup Node.js
@@ -135,6 +151,7 @@ jobs:
 
       # Attach signed test-results evidence to the published npm package version.
       - name: Attach test-results evidence to npm package
+        if: ${{ !inputs.skip_test_evidence }}
         run: |
           node scripts/junit-to-evidence.mjs
 
@@ -267,13 +284,29 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Separate workflow file, called only if the build job (including the Xray gate) succeeded.
+  # Basic promotion: separate workflow file, called only if the build job (including the
+  # Xray gate) succeeded. Runs on push and by default.
   promote:
     name: Promote and deploy
     needs: build
+    if: ${{ inputs.promotion != 'apptrust' }}
     uses: ./.github/workflows/promote.yml
     with:
       build_number: ${{ needs.build.outputs.build_number }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
+
+  # AppTrust example: runs instead of the basic promotion when promotion=apptrust.
+  apptrust:
+    name: AppTrust release
+    needs: build
+    if: ${{ inputs.promotion == 'apptrust' }}
+    uses: ./.github/workflows/apptrust.yml
+    with:
+      build_number: ${{ needs.build.outputs.build_number }}
+      app_version: ${{ needs.build.outputs.app_version }}
     secrets: inherit
     permissions:
       id-token: write

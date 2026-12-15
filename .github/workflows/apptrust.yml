@@ -1,0 +1,108 @@
+# AppTrust example — an alternative to promote.yml. REQUIRES the AppTrust entitlement.
+# Instead of copying the image by tag, it assembles an application version from the
+# build (npm package + image), promotes it to QA, and releases it to PROD. Unified
+# Policy gates check evidence at each step: QA entry warns, PROD release blocks.
+# Called by devsecops.yml when promotion=apptrust, or run by hand with a build number.
+name: DevSecOps AppTrust Release
+
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: "Build number to release (the CI build number)."
+        required: true
+        type: string
+      app_version:
+        description: "Application version (SemVer) to create from that build."
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Build number to release (the CI build number). The Xray gate is re-checked first."
+        required: true
+        type: string
+      app_version:
+        description: "Application version (SemVer), for example 1.0.23."
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  JF_PROJECT: ${{ vars.JF_PROJECT }}
+  BUILD_NAME: devsecops-node-api
+  APP_KEY: devsecops-node-api
+  BUILD_NUMBER: ${{ inputs.build_number }}
+  APP_VERSION: ${{ inputs.app_version }}
+
+jobs:
+  release:
+    name: Create version, promote to QA, release to PROD
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_PROJECT: ${{ vars.JF_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
+          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      - name: Verify AppTrust connectivity
+        run: jf apptrust ping
+
+      # Same re-check as promote.yml: a manual run must not release a build that failed Xray.
+      - name: Verify the build passes the Xray gate
+        run: |
+          jf build-scan "${BUILD_NAME}" "${BUILD_NUMBER}" \
+            --project="${JF_PROJECT}" \
+            --fail=true
+
+      # An application version is a signed, immutable snapshot of the build's outputs:
+      # here the npm package and the Docker image from the same build-info. It starts in DEV.
+      # repo-key is mandatory: the default artifactory-build-info 404s for project builds.
+      - name: Create application version
+        run: |
+          jf apptrust version-create "${APP_KEY}" "${APP_VERSION}" \
+            --source-type-builds="name=${BUILD_NAME}, id=${BUILD_NUMBER}, repo-key=${JF_PROJECT}-build-info" \
+            --skip-unassigned=true \
+            --tag="${GITHUB_SHA}" \
+            --format=json | tee version-create.json
+
+      # QA entry gate (WARNING mode): requires SLSA provenance on the image and test-results
+      # evidence on the npm package. A missing item is reported but does not stop promotion.
+      - name: Promote to QA
+        run: |
+          jf apptrust version-promote "${APP_KEY}" "${APP_VERSION}" QA \
+            --format=json | tee version-promote-qa.json
+          {
+            echo "### AppTrust: ${APP_KEY} ${APP_VERSION} promoted to QA"
+            echo '```json'
+            cat version-promote-qa.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # PROD release gate (BLOCK mode): the same evidence must be present. If it is not,
+      # this step fails and nothing reaches PROD.
+      - name: Release to PROD
+        run: |
+          jf apptrust version-release "${APP_KEY}" "${APP_VERSION}" \
+            --format=json | tee version-release-prod.json
+          {
+            echo "### AppTrust: ${APP_KEY} ${APP_VERSION} released to PROD"
+            echo '```json'
+            cat version-release-prod.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Same stand-in deploy as promote.yml: pull the image from the PROD repository.
+      - name: Deploy (pull from PROD repository)
+        run: |
+          jf docker login "${{ vars.JF_DOCKER_REGISTRY }}"
+          IMAGE="${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-prod-local/devsecops-node-api:${BUILD_NUMBER}"
+          jf docker pull "${IMAGE}"
+          echo "Image: ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"
