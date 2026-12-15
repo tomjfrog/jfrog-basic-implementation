@@ -1,5 +1,5 @@
-# Shift-left security — Curation and Xray source audits on feature branches.
-# Runs before the release pipeline; no build, publish, or build-info required.
+# Shift-left security — Xray SCA audit on feature branches.
+# Runs before the CI pipeline; no build, publish, or build-info required.
 name: Shift Left Security
 
 on:
@@ -16,13 +16,13 @@ env:
 
 jobs:
   audit:
-    name: Curation and Xray audit
+    name: Xray SCA audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # curation-audit shells out to npm for dependency resolution.
+      # jf audit shells out to npm for dependency resolution.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -43,15 +43,12 @@ jobs:
           jf npmc --server-id-resolve setup-jfrog-cli-server \
                   --repo-resolve devsecops-npm-virtual
 
-      # Observe-only: findings do not block the job.
-      - name: Curation audit
-        continue-on-error: true
-        run: jf curation-audit --format=table || true
-
-      - name: Xray audit (source)
+      # Observe-only: findings are reported but do not block the job. Teams usually
+      # start here and switch to --fail=true once the noise is under control.
+      - name: Xray audit (SCA)
         continue-on-error: true
         run: |
-          jf audit --sca --secrets --sast \
+          jf audit --sca \
             --project="${JF_PROJECT}" \
             --extended-table \
             --fail=false

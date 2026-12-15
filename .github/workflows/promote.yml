@@ -1,0 +1,113 @@
+# DevSecOps Promote and Deploy — moves a gated build through QA and PROD.
+# Called by devsecops.yml after the Xray gate passes, or run by hand to
+# promote an earlier build that already passed.
+name: DevSecOps Promote and Deploy
+
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: "Build number to promote (the CI run number)."
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Build number to promote (the CI run number of a build that passed the Xray gate)."
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  JF_PROJECT: ${{ vars.JF_PROJECT }}
+  BUILD_NAME: devsecops-node-api
+  BUILD_NUMBER: ${{ inputs.build_number }}
+
+jobs:
+  promote-qa:
+    name: Promote DEV to QA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_PROJECT: ${{ vars.JF_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
+          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      # A build promotion targets one repository, so each package type is promoted
+      # separately. --copy=true leaves the DEV artifacts in place; DEV retention is
+      # handled by the cleanup policy, not by promotion.
+      - name: Promote npm package to QA
+        run: |
+          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-npm-qa-local \
+            --source-repo=devsecops-npm-dev-local \
+            --copy=true \
+            --status="QA" \
+            --comment="Passed Xray build gate" \
+            --project="${JF_PROJECT}"
+
+      - name: Promote Docker image to QA
+        run: |
+          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-docker-qa-local \
+            --source-repo=devsecops-docker-dev-local \
+            --copy=true \
+            --status="QA" \
+            --comment="Passed Xray build gate" \
+            --project="${JF_PROJECT}"
+
+      - name: Summarize
+        run: |
+          echo "### Build ${BUILD_NUMBER} promoted to QA" >> "$GITHUB_STEP_SUMMARY"
+          echo "npm: devsecops-npm-qa-local. Docker: devsecops-docker-qa-local." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-prod:
+    name: Promote QA to PROD and deploy
+    needs: promote-qa
+    runs-on: ubuntu-latest
+    # A GitHub Environment named "production" lets you add required reviewers in
+    # repo settings, which turns this job into a manual approval step. It runs
+    # unattended until reviewers are configured.
+    environment: production
+    steps:
+      - name: Setup JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_PROJECT: ${{ vars.JF_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
+          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      - name: Promote npm package to PROD
+        run: |
+          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-npm-prod-local \
+            --source-repo=devsecops-npm-qa-local \
+            --copy=true \
+            --status="PROD" \
+            --comment="Approved for production" \
+            --project="${JF_PROJECT}"
+
+      - name: Promote Docker image to PROD
+        run: |
+          jf rt build-promote "${BUILD_NAME}" "${BUILD_NUMBER}" devsecops-docker-prod-local \
+            --source-repo=devsecops-docker-qa-local \
+            --copy=true \
+            --status="PROD" \
+            --comment="Approved for production" \
+            --project="${JF_PROJECT}"
+
+      # Stand-in for a real deploy (Helm, kubectl, ECS, and so on): pull the exact
+      # image the pipeline promoted from the PROD repository, never from DEV.
+      - name: Deploy (pull from PROD repository)
+        run: |
+          jf docker login "${{ vars.JF_DOCKER_REGISTRY }}"
+          IMAGE="${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-prod-local/devsecops-node-api:${BUILD_NUMBER}"
+          jf docker pull "${IMAGE}"
+          echo "### Build ${BUILD_NUMBER} deployed from PROD" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"
