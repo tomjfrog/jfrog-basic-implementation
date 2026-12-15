@@ -103,8 +103,6 @@ log "Creating repositories..."
 create_remote_npm "${PROJECT}-npm-remote"
 create_remote_docker "${PROJECT}-docker-remote"
 create_local "${PROJECT}-npm-dev-local" "npm"
-create_local "${PROJECT}-npm-qa-local" "npm"
-create_local "${PROJECT}-npm-prod-local" "npm"
 create_local "${PROJECT}-docker-dev-local" "docker"
 create_local "${PROJECT}-docker-qa-local" "docker"
 create_local "${PROJECT}-docker-prod-local" "docker"
@@ -135,8 +133,6 @@ set_environments() {
 }
 
 set_environments "${PROJECT}-npm-dev-local" '["DEV"]'
-set_environments "${PROJECT}-npm-qa-local" '["QA"]'
-set_environments "${PROJECT}-npm-prod-local" '["PROD"]'
 set_environments "${PROJECT}-docker-dev-local" '["DEV"]'
 set_environments "${PROJECT}-docker-qa-local" '["QA"]'
 set_environments "${PROJECT}-docker-prod-local" '["PROD"]'
@@ -160,8 +156,7 @@ index_repo() {
 }
 
 for repo in \
-  "${PROJECT}-npm-remote" "${PROJECT}-npm-dev-local" "${PROJECT}-npm-qa-local" \
-  "${PROJECT}-npm-prod-local" "${PROJECT}-npm-virtual" \
+  "${PROJECT}-npm-remote" "${PROJECT}-npm-dev-local" "${PROJECT}-npm-virtual" \
   "${PROJECT}-docker-remote" "${PROJECT}-docker-dev-local" \
   "${PROJECT}-docker-qa-local" "${PROJECT}-docker-prod-local" \
   "${PROJECT}-docker-virtual"; do

@@ -12,7 +12,7 @@ All three workflows authenticate to JFrog with GitHub OIDC, so no long-lived JFr
 |----------|------|---------|---------|
 | Shift Left Security | `shift-left.yml` | Push to `FEAT-*`, manual | Xray SCA audit from the lockfile, about a minute, report-only |
 | DevSecOps CI | `devsecops.yml` | Push to `main`, manual | Build, test, publish to DEV, attach evidence, scan, **gate** |
-| DevSecOps Promote and Deploy | `promote.yml` | Called by CI after the gate passes, or manual | Promote DEV to QA to PROD, then deploy from PROD |
+| DevSecOps Promote and Deploy | `promote.yml` | Called by CI after the gate passes, or manual | Promote the Docker image DEV to QA to PROD, then deploy from PROD |
 
 ### Shift Left Security
 
@@ -30,13 +30,17 @@ Runs `jf audit --sca` against the committed `package-lock.json`. No install, ima
 
 ### DevSecOps Promote and Deploy
 
-Runs only if the CI job, including the Xray gate, succeeded. It copies the exact build from DEV to QA, then from QA to PROD (`scripts/promote-build.sh`, an AQL-based `jf rt copy` that selects a build's files by their `build.name` and `build.number` properties), then pulls the image from the **PROD repository** as the stand-in for a real deployment. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
+Runs only if the CI job, including the Xray gate, succeeded. It promotes the **OCI image**, the deployable, from DEV to QA and then from QA to PROD with `jf rt docker-promote --source-tag=<build number> --copy=true`, then pulls the image from the **PROD repository** as the stand-in for a real deployment. The npm package is a build output and stays in DEV. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
 
 It is a separate file called from CI so the same workflow can be run by hand to re-promote an earlier build (**Actions, DevSecOps Promote and Deploy, Run workflow**, enter the build number). Its first step re-runs the Xray gate (`jf build-scan --fail=true`) for that build, so a build that failed the gate cannot be promoted by hand.
 
 ### Demonstrating a blocked promotion
 
 Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true. The run adds `minimist@1.2.5` (Critical CVE-2021-44906) before install. On an instance that also has Curation, that package is blocked at install unless waived; `setup-platform.sh` adds a waiver for exactly that version in the sandbox so the run reaches the Xray gate. Tests pass and artifacts are published to DEV, but the build scan fails, the job fails, and **Promote and deploy** is skipped. The artifacts stay in DEV, which is where the retention policy below applies.
+
+### Provenance follows the image
+
+The CI run attests SLSA build provenance for the image (`actions/attest-build-provenance`), and `setup-jfrog-cli` ingests it into Artifactory as signed Evidence on the image. When the image is promoted, the evidence is copied with it. In QA and PROD, open the image in the repository tree, then the **Evidence** tab, to see the same `slsa-provenance` predicate, still verified. That lets a deploy step or an auditor verify where the PROD image came from without going back to DEV. (Evidence is part of the Artifactory platform; it does not require AppTrust.)
 
 ---
 
@@ -47,10 +51,10 @@ Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true.
 | OIDC instead of access tokens | Short-lived credentials, nothing to rotate or leak | Self-hosted JPD must be reachable from GitHub, or use self-hosted runners |
 | Virtual repository in front of local and remote | One URL for developers and CI; remote cache protects against upstream outages | Add more remotes or local repos as teams grow |
 | One JFrog Project | Scopes repos, builds, policies and permissions for a team | Many teams on one instance usually means one Project each |
-| Build number as the unit of promotion | Promotes exactly what was built and scanned, across package types. Copy by build properties, because `jf rt build-promote` sends a whole build to one repo and this build holds npm and Docker files. | Release Bundles and AppTrust add signed, versioned releases (separate entitlement) |
+| Promote the image with `docker-promote` | One built-in, server-side command per hop; supports retagging (`--target-tag`); evidence travels with the image | Add `jf rt copy` for other package types, or Release Bundles (separate entitlement) to promote several artifacts as one release |
 | Gate on Critical only | Gives a blocking control without stopping every build on day one | Tighten to High, add license policies, or require a fix to be available |
 | Shift-left is report-only | See the findings before enforcing | Switch `--fail=false` to `--fail=true` once triaged |
-| Promote by copy | Audit trail stays intact; retention is applied per stage | Use move to keep DEV small |
+| Promote by copy | Audit trail stays intact; retention is applied per stage | Use move to keep DEV small. `docker-promote` moves unless you pass `--copy=true` |
 | Lockfile-only audit | Fast feedback with no build | Frogbot adds PR comments and differential scanning |
 
 ---
@@ -80,8 +84,6 @@ All resources belong to the **`devsecops`** JFrog Project.
 devsecops-npm-remote           ──┐
                                   ├── devsecops-npm-virtual  →  resolve
 devsecops-npm-dev-local  (DEV)  ──┘
-devsecops-npm-qa-local   (QA)
-devsecops-npm-prod-local (PROD)
 
 devsecops-docker-remote          ──┐
                                     ├── devsecops-docker-virtual  →  base image
@@ -130,8 +132,8 @@ Required repository secret:
 | GitHub, Actions | The three workflows, the gate result in the job summary, and the promote job |
 | Artifactory, `devsecops-npm-dev-local` | Published npm package and its signed test-results evidence |
 | Artifactory, `devsecops-docker-dev-local` | Docker image tagged with the run number, with SLSA provenance evidence |
-| Artifactory, `*-qa-local` and `*-prod-local` | Promoted copies after a passing run |
-| Artifactory, Builds, `devsecops-node-api` | Build-info with npm and Docker modules and the promotion history |
+| Artifactory, `devsecops-docker-qa-local` and `-prod-local` | The promoted image after a passing run, with its SLSA provenance on the Evidence tab |
+| Artifactory, Builds, `devsecops-node-api` | Build-info with npm and Docker modules |
 | Xray, Violations | Build-scan findings. A failed gate shows the Critical violation. |
 | Administration, Retention Policies | `devsecops-dev-cleanup` and its dry-run results |
 
@@ -155,6 +157,6 @@ The dependency set (`json5`, `moment`, `semver`) intentionally includes older ve
 
 * **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. A normal run passes the gate end to end (build, QA, PROD, deploy), and the injected-dependency run is stopped by the gate with promotion skipped. Base-image findings are excluded from the gate by Skip base image, which needs Base Image Detection to be active.
 * **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them, plus a one-version waiver for `minimist@1.2.5` used by the blocked-run demo. Customers without a Curation entitlement can use a plain remote repository.
-* **Build promotion status:** `jf rt build-promote` also records a promotion status on the build. It is not used here for the reason above. `--source-repo` also failed on this project-scoped build with "Unable to find artifacts of build".
-* **Evidence on promotion:** whether evidence attached in DEV is visible on the promoted copies has not been verified.
+* **Promotion is by tag:** `docker-promote` selects the image by tag (the run number), not by build. Tags are mutable, so the promote workflow re-runs the Xray gate on the same build number first. `docker-promote` has no dry-run. Always pass `--source-tag`; without it every tag of the image is promoted.
+* **Evidence on promotion (verified on the sandbox):** the signed SLSA provenance on the DEV image is copied with it by `jf rt docker-promote --copy=true`. The copy has its own evidence file in the target repository's `.evidence` folder and still reports as verified, including when the image is retagged. Not yet verified: what happens to the promoted copy's evidence if the DEV image is later deleted by the cleanup policy, and the `--copy=false` (move) behavior.
 * **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.
