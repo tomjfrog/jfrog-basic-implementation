@@ -256,6 +256,10 @@ create_watch "${BUILD_WATCH}" "{
 # --- 5b. Xray gate policy + build watch (blocks on Critical) ---
 # Observe-only policy above records High+. This one fails the build on Critical
 # only, so the pipeline's promotion step can depend on a clean build scan.
+# skip_base_image: findings inherited from the container base image do not fail the
+# gate (the team that builds the app cannot fix them). The observe-only policy has no
+# skip, so base-image findings are still reported. Needs Base Image Detection (SBOM
+# service) and the base image scanned by Xray on the same platform.
 GATE_POLICY="${PROJECT}-critical-gate-policy"
 GATE_WATCH="${PROJECT}-build-gate-watch"
 
@@ -271,7 +275,7 @@ else
       \"type\": \"security\",
       \"rules\": [{
         \"name\": \"critical-fail-build\",
-        \"criteria\": {\"min_severity\": \"Critical\"},
+        \"criteria\": {\"min_severity\": \"Critical\", \"skip_base_image\": true},
         \"actions\": {\"fail_build\": true},
         \"priority\": 1
       }]
