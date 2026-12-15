@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Idempotent provisioning for the devsecops JFrog Project on tomjpd2.
+# Entitlements used: Artifactory, Xray (SCA), Projects, Evidence. No AppTrust or Advanced Security.
 set -euo pipefail
 
 SID="${JF_SERVER_ID:-tomjpd2}"
 PROJECT="devsecops"
-APP_KEY="devsecops-node-api"
 BUILD_NAME="devsecops-node-api"
 
 jf_api() {
@@ -36,8 +36,14 @@ else
 fi
 
 # --- 2. Repositories ---
+# Repository PUT returns 400 when the key exists, so skip repos that are already there.
+repo_exists() {
+  jf_api "/artifactory/api/repositories/$1" 2>/dev/null | jq -e '.key' >/dev/null 2>&1
+}
+
 create_remote_npm() {
   local key="$1"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -52,6 +58,7 @@ create_remote_npm() {
 
 create_remote_docker() {
   local key="$1"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -67,6 +74,7 @@ create_remote_docker() {
 
 create_local() {
   local key="$1" pkg="$2"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -79,6 +87,7 @@ create_local() {
 
 create_virtual() {
   local key="$1" pkg="$2" repos_json="$3"
+  if repo_exists "$key"; then log "Repository ${key} already exists"; return; fi
   jf_api -X PUT "/artifactory/api/repositories/${key}" \
     -H "Content-Type: application/json" \
     -d "{
@@ -94,8 +103,6 @@ log "Creating repositories..."
 create_remote_npm "${PROJECT}-npm-remote"
 create_remote_docker "${PROJECT}-docker-remote"
 create_local "${PROJECT}-npm-dev-local" "npm"
-create_local "${PROJECT}-npm-qa-local" "npm"
-create_local "${PROJECT}-npm-prod-local" "npm"
 create_local "${PROJECT}-docker-dev-local" "docker"
 create_local "${PROJECT}-docker-qa-local" "docker"
 create_local "${PROJECT}-docker-prod-local" "docker"
@@ -126,19 +133,11 @@ set_environments() {
 }
 
 set_environments "${PROJECT}-npm-dev-local" '["DEV"]'
-set_environments "${PROJECT}-npm-qa-local" '["QA"]'
-set_environments "${PROJECT}-npm-prod-local" '["PROD"]'
 set_environments "${PROJECT}-docker-dev-local" '["DEV"]'
 set_environments "${PROJECT}-docker-qa-local" '["QA"]'
 set_environments "${PROJECT}-docker-prod-local" '["PROD"]'
 
-# --- 4. Lifecycle promote_stages ---
-log "Setting promote_stages for ${PROJECT}..."
-jf_api -X PATCH "/access/api/v2/lifecycle/?project_key=${PROJECT}" \
-  -H "Content-Type: application/json" \
-  -d "{\"project_key\": \"${PROJECT}\", \"promote_stages\": [\"DEV\", \"QA\"]}"
-
-# --- 5. Xray indexing ---
+# --- 4. Xray indexing ---
 index_repo() {
   local repo="$1"
   log "Indexing repo ${repo}..."
@@ -157,8 +156,7 @@ index_repo() {
 }
 
 for repo in \
-  "${PROJECT}-npm-remote" "${PROJECT}-npm-dev-local" "${PROJECT}-npm-qa-local" \
-  "${PROJECT}-npm-prod-local" "${PROJECT}-npm-virtual" \
+  "${PROJECT}-npm-remote" "${PROJECT}-npm-dev-local" "${PROJECT}-npm-virtual" \
   "${PROJECT}-docker-remote" "${PROJECT}-docker-dev-local" \
   "${PROJECT}-docker-qa-local" "${PROJECT}-docker-prod-local" \
   "${PROJECT}-docker-virtual"; do
@@ -173,7 +171,7 @@ jf_api -X PUT "/xray/api/v1/binMgr/default/builds?projectKey=${PROJECT}" \
   -H "Content-Type: application/json" \
   -d "$NEW"
 
-# --- 6. Xray observe-only policy + watches ---
+# --- 5. Xray observe-only policy + watches ---
 POLICY_NAME="${PROJECT}-observe-only-policy"
 REPO_WATCH="${PROJECT}-repo-watch"
 BUILD_WATCH="${PROJECT}-build-watch"
@@ -250,80 +248,91 @@ create_watch "${BUILD_WATCH}" "{
   \"assigned_policies\": [{\"name\": \"${POLICY_NAME}\", \"type\": \"security\"}]
 }"
 
-# --- 7. AppTrust application ---
-if jf apptrust app-show "$APP_KEY" --server-id "$SID" 2>/dev/null | jq -e '.application_key // .key' >/dev/null 2>&1; then
-  log "AppTrust application ${APP_KEY} already exists"
+# --- 5b. Xray gate policy + build watch (blocks on Critical) ---
+# Observe-only policy above records High+. This one fails the build on Critical
+# only, so the pipeline's promotion step can depend on a clean build scan.
+# skip_base_image: findings inherited from the container base image do not fail the
+# gate (the team that builds the app cannot fix them). The observe-only policy has no
+# skip, so base-image findings are still reported. Needs Base Image Detection (SBOM
+# service) and the base image scanned by Xray on the same platform.
+GATE_POLICY="${PROJECT}-critical-gate-policy"
+GATE_WATCH="${PROJECT}-build-gate-watch"
+
+if jf_api "/xray/api/v2/policies/${GATE_POLICY}?projectKey=${PROJECT}" 2>/dev/null | jq -e '.name' >/dev/null 2>&1; then
+  log "Policy ${GATE_POLICY} already exists"
 else
-  log "Creating AppTrust application ${APP_KEY}..."
-  jf apptrust app-create "$APP_KEY" \
-    --server-id "$SID" \
-    --project="$PROJECT" \
-    --application-name="DevSecOps Node API" \
-    --desc="DevSecOps showcase Node.js API" \
-    --business-criticality=high \
-    --maturity-level=production || true
+  log "Creating Critical gate policy (fail_build)..."
+  jf_api -X POST "/xray/api/v2/policies?projectKey=${PROJECT}" \
+    -H "Content-Type: application/json" \
+    -d "{
+      \"name\": \"${GATE_POLICY}\",
+      \"description\": \"Fails the build on Critical vulnerabilities. High and below are reported by the observe-only policy.\",
+      \"type\": \"security\",
+      \"rules\": [{
+        \"name\": \"critical-fail-build\",
+        \"criteria\": {\"min_severity\": \"Critical\", \"skip_base_image\": true},
+        \"actions\": {\"fail_build\": true},
+        \"priority\": 1
+      }]
+    }"
 fi
 
-# --- 8. Unified Policy warning gates ---
-find_rule_id() {
-  local name="$1"
-  jf_api /unifiedpolicy/api/v1/rules 2>/dev/null \
-    | jq -r --arg n "$name" '(.items // .)[]? | select(.name == $n) | .id' | head -1
-}
+create_watch "${GATE_WATCH}" "{
+  \"general_data\": {
+    \"name\": \"${GATE_WATCH}\",
+    \"description\": \"Build gate: fail on Critical\",
+    \"active\": true
+  },
+  \"project_resources\": {
+    \"resources\": [{
+      \"type\": \"all-builds\",
+      \"name\": \"All Builds\",
+      \"bin_mgr_id\": \"default\",
+      \"build_repo\": \"${PROJECT}-build-info\"
+    }]
+  },
+  \"assigned_policies\": [{\"name\": \"${GATE_POLICY}\", \"type\": \"security\"}]
+}"
 
-create_rule() {
-  local name="$1" predicate="$2"
-  local existing
-  existing=$(find_rule_id "$name")
-  if [[ -n "$existing" && "$existing" != "null" ]]; then
-    echo "$existing"
-    return
-  fi
-  log "Creating Unified Policy rule ${name}..."
-  jf_api -X POST /unifiedpolicy/api/v1/rules \
+# --- 6. Retention: DEV cleanup policy (created disabled, manual run only) ---
+# Deletes DEV-stage npm and Docker packages older than 30 days, always keeping the
+# 3 most recent versions. Promoted copies live in QA and PROD repos and are out of
+# scope. includedProjects stays empty: a project-level policy (projectKey) rejects it.
+# No cron expression, so it only runs when triggered by hand, and it stays
+# disabled. Preview first:
+#   jf api --server-id "$SID" -X PUT \
+#     "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
+CLEANUP_POLICY="${PROJECT}-dev-cleanup"
+if jf_api "/artifactory/api/cleanup/packages/policies/${CLEANUP_POLICY}" 2>/dev/null | jq -e '.key' >/dev/null 2>&1; then
+  log "Cleanup policy ${CLEANUP_POLICY} already exists"
+else
+  log "Creating cleanup policy ${CLEANUP_POLICY} (disabled)..."
+  jf_api -X POST "/artifactory/api/cleanup/packages/policies/${CLEANUP_POLICY}" \
     -H "Content-Type: application/json" \
     -d "{
-      \"name\": \"${name}\",
-      \"description\": \"Requires evidence predicate ${predicate}\",
-      \"is_custom\": true,
-      \"template_id\": \"1007\",
-      \"parameters\": [{\"name\": \"predicateType\", \"value\": \"${predicate}\"}]
-    }" | jq -r '.id'
-}
+      \"key\": \"${CLEANUP_POLICY}\",
+      \"description\": \"DEV stage: delete packages older than 30 days, keep the 3 newest versions\",
+      \"projectKey\": \"${PROJECT}\",
+      \"itemType\": \"package\",
+      \"enabled\": false,
+      \"skipTrashcan\": false,
+      \"searchCriteria\": {
+        \"packageTypes\": [\"npm\", \"docker\"],
+        \"repos\": [\"${PROJECT}-npm-dev-local\", \"${PROJECT}-docker-dev-local\"],
+        \"includedPackages\": [\"**\"],
+        \"includedStages\": [\"DEV\"],
+        \"includedProjects\": [],
+        \"includeAllStages\": false,
+        \"createdBeforeInDays\": 30,
+        \"keepLastNVersions\": 3
+      }
+    }" || { log "Cleanup policy create failed; check Artifactory version (7.111+ for *InDays) and scope"; exit 1; }
+fi
 
-create_policy() {
-  local name="$1" stage="$2" gate="$3" rule_id="$4"
-  if jf_api "/unifiedpolicy/api/v1/policies?projectKey=${PROJECT}" 2>/dev/null \
-    | jq -e --arg n "$name" '(.items // .)[]? | select(.name == $n)' >/dev/null 2>&1; then
-    log "Policy ${name} already exists"
-    return
-  fi
-  log "Creating Unified Policy ${name} (warning mode)..."
-  jf_api -X POST /unifiedpolicy/api/v1/policies \
-    -H "Content-Type: application/json" \
-    -d "{
-      \"name\": \"${name}\",
-      \"description\": \"Warning-mode gate for DevSecOps showcase\",
-      \"action\": {
-        \"type\": \"certify_to_gate\",
-        \"stage\": {\"key\": \"${stage}\", \"gate\": \"${gate}\"}
-      },
-      \"enabled\": true,
-      \"mode\": \"warning\",
-      \"rule_ids\": [\"${rule_id}\"],
-      \"scope\": {\"type\": \"project\", \"project_keys\": [\"${PROJECT}\"]}
-    }"
-}
 
-SLSA_RULE=$(create_rule "${PROJECT}-require-slsa-provenance" "https://slsa.dev/provenance/v1")
-SARIF_RULE=$(create_rule "${PROJECT}-require-xray-sarif" "https://jfrog.com/evidence/xray-sarif/v1")
-TEST_RULE=$(create_rule "${PROJECT}-require-test-results" "https://jfrog.com/evidence/test-results/v1")
-
-create_policy "${PROJECT}-qa-entry-slsa-gate" "QA" "entry" "$SLSA_RULE"
-create_policy "${PROJECT}-qa-entry-test-gate" "QA" "entry" "$TEST_RULE"
-create_policy "${PROJECT}-prod-release-sarif-gate" "PROD" "release" "$SARIF_RULE"
-
-# --- 9. Curation waivers for Docker base image (node:20-alpine) ---
+# --- 7. Curation waivers for Docker base image (node:20-alpine) ---
+# SANDBOX ONLY. Curation is not part of every customer entitlement; the demo
+# pipeline does not depend on it, but this sandbox's curated Docker remote does.
 # Official Docker Hub images are cataloged as library/node. Without waivers,
 # block-unlicensed / block-immature / block-critical-cves policies block the
 # base layer; Docker then reports a misleading "manifest not found" through
@@ -368,7 +377,41 @@ ensure_docker_base_waivers "6" "block-unlicensed" "8"
 ensure_docker_base_waivers "5" "block-immature" "14"
 ensure_docker_base_waivers "4" "block-critical-cves" "3"
 
-# --- 10. Seed approved base image into docker-dev-local ---
+# Demo-only waiver: the "inject_vulnerable_dependency" CI switch adds minimist@1.2.5
+# (Critical CVE-2021-44906). Without a waiver, Curation blocks it at install and the run
+# never reaches the Xray build gate. Waives that single version, nothing else.
+ensure_npm_demo_waiver() {
+  local policy_id="$1" policy_name="$2" condition_id="$3"
+
+  log "Ensuring minimist@1.2.5 demo waiver on ${policy_name}..."
+  local cur payload
+  cur=$(jf_api "/xray/api/v1/curation/policies/${policy_id}" 2>/dev/null || echo '{}')
+  payload=$(echo "$cur" | jq \
+    --arg name "$policy_name" \
+    --arg cond "$condition_id" \
+    --arg reason "Demo: lets the Xray build gate demonstrate a blocked promotion (minimist 1.2.5)" \
+    '{
+      name: $name,
+      scope: "all_repos",
+      policy_action: "block",
+      condition_id: $cond,
+      waiver_request_config: "auto_approved",
+      waivers: (
+        (.waivers // [])
+        | map(select(.id != null) | {id, pkg_type, pkg_name, all_versions, pkg_versions, justification})
+        | . + [{pkg_type: "npm", pkg_name: "minimist", all_versions: false, pkg_versions: ["1.2.5"], justification: $reason}]
+        | unique_by(.pkg_name)
+      )
+    }')
+  jf_api -X PUT "/xray/api/v1/curation/policies/${policy_id}" \
+    -H "Content-Type: application/json" \
+    -d "$payload" >/dev/null
+}
+
+ensure_npm_demo_waiver "4" "block-critical-cves" "3"
+
+
+# --- 8. Seed approved base image into docker-dev-local ---
 # CI OIDC identities can read dev-local but may not pull uncached images through
 # the curated remote. The virtual repo checks dev-local first, so seeding here
 # lets jf docker pull/build resolve library/node:20-alpine without Docker Hub.

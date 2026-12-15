@@ -1,0 +1,103 @@
+# DevSecOps Promote and Deploy — moves a gated build through QA and PROD.
+# Promotes the OCI image only (the deployable). Called by devsecops.yml after the Xray gate
+# passes, or run by hand to promote an earlier build. Either way the first step re-runs the Xray gate for that build.
+name: DevSecOps Promote and Deploy
+
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: "Build number to promote (the CI run number)."
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Build number to promote (the CI run number). The Xray gate is re-checked and a failing build is refused."
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  JF_PROJECT: ${{ vars.JF_PROJECT }}
+  BUILD_NAME: devsecops-node-api
+  BUILD_NUMBER: ${{ inputs.build_number }}
+
+jobs:
+  promote-qa:
+    name: Promote DEV to QA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_PROJECT: ${{ vars.JF_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
+          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      # Re-check the gate here, not just in CI. This workflow can also be run by hand
+      # with any build number, so it must refuse a build that fails the Xray policy.
+      # Exit code 3 (a fail_build rule matched) stops the job before anything is copied.
+      - name: Verify the build passes the Xray gate
+        run: |
+          jf build-scan "${BUILD_NAME}" "${BUILD_NUMBER}" \
+            --project="${JF_PROJECT}" \
+            --fail=true
+
+      # jf rt docker-promote is a server-side copy between two local Docker repos. Always
+      # pass --source-tag: without it every tag of the image is promoted. The image tag
+      # is the CI run number, which is also the build number the gate just scanned.
+      # --copy=true leaves the DEV image in place; DEV retention is handled by the
+      # cleanup policy, not by promotion. Evidence attached to the image (SLSA build
+      # provenance) is copied with it.
+      - name: Promote Docker image to QA
+        run: |
+          jf rt docker-promote devsecops-node-api \
+            devsecops-docker-dev-local devsecops-docker-qa-local \
+            --source-tag="${BUILD_NUMBER}" \
+            --copy=true
+
+      - name: Summarize
+        run: |
+          echo "### Build ${BUILD_NUMBER} promoted to QA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: devsecops-docker-qa-local/devsecops-node-api:${BUILD_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-prod:
+    name: Promote QA to PROD and deploy
+    needs: promote-qa
+    runs-on: ubuntu-latest
+    # A GitHub Environment named "production" lets you add required reviewers in
+    # repo settings, which turns this job into a manual approval step. It runs
+    # unattended until reviewers are configured.
+    environment: production
+    steps:
+      - name: Setup JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v5
+        env:
+          JF_URL: ${{ vars.JF_URL }}
+          JF_PROJECT: ${{ vars.JF_PROJECT }}
+        with:
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
+          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+
+      - name: Promote Docker image to PROD
+        run: |
+          jf rt docker-promote devsecops-node-api \
+            devsecops-docker-qa-local devsecops-docker-prod-local \
+            --source-tag="${BUILD_NUMBER}" \
+            --copy=true
+
+      # Stand-in for a real deploy (Helm, kubectl, ECS, and so on): pull the exact
+      # image the pipeline promoted from the PROD repository, never from DEV.
+      - name: Deploy (pull from PROD repository)
+        run: |
+          jf docker login "${{ vars.JF_DOCKER_REGISTRY }}"
+          IMAGE="${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-prod-local/devsecops-node-api:${BUILD_NUMBER}"
+          jf docker pull "${IMAGE}"
+          echo "### Build ${BUILD_NUMBER} deployed from PROD" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"

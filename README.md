@@ -1,226 +1,140 @@
 # DevSecOps Node API
 
-A small Express service that ships as both an npm package and a Docker image. Two GitHub Actions workflows on [tomjpd2.jfrog.io](https://tomjpd2.jfrog.io) exercise the **`devsecops`** JFrog Project: one runs **shift-left security checks** on feature branches, the other **builds, publishes, and promotes** through AppTrust lifecycle stages on `main`.
+A small Express service that ships as both an npm package and a Docker image. It demonstrates a basic, solid JFrog implementation on [tomjpd2.jfrog.io](https://tomjpd2.jfrog.io) using the **`devsecops`** JFrog Project and three GitHub Actions workflows.
 
-Both workflows authenticate to JFrog via GitHub OIDC. The main pipeline also uses a repository secret for evidence signing (`EVIDENCE_PRIVATE_KEY`); everything else is variable-driven.
+Entitlements used: **Artifactory, Xray (SCA), Projects, Evidence.** The main demo deliberately does not depend on AppTrust or JFrog Advanced Security (Contextual Analysis, secrets, SAST). Curation appears only in the sandbox setup (see [Notes](#notes)). An **optional AppTrust example** shows where AppTrust picks up from this pipeline; it needs an AppTrust entitlement and is off by default (see [Optional: AppTrust example](#optional-apptrust-example)).
 
-## What the workflows do
+All workflows authenticate to JFrog with GitHub OIDC, so no long-lived JFrog credential is stored in GitHub. The CI workflow also uses one repository secret for evidence signing (`EVIDENCE_PRIVATE_KEY`).
 
-### Shift Left Security (feature branches)
+## The workflows
 
-Runs on pushes to `FEAT-*` branches (for example `FEAT-12345`) and via **workflow_dispatch**. It evaluates dependency governance and source security **before** any build or publish step:
+| Workflow | File | Trigger | Purpose |
+|----------|------|---------|---------|
+| Shift Left Security | `shift-left.yml` | Push to `FEAT-*`, manual | Xray SCA audit from the lockfile, about a minute, report-only |
+| DevSecOps CI | `devsecops.yml` | Push to `main`, manual | Build, test, publish to DEV, attach evidence, scan, **gate** |
+| DevSecOps Promote and Deploy | `promote.yml` | Called by CI after the gate passes, or manual | Promote the Docker image DEV to QA to PROD, then deploy from PROD |
+| DevSecOps AppTrust Release (optional) | `apptrust.yml` | Called by CI when `promotion=apptrust`, or manual | Alternate to the row above: create an AppTrust application version and promote it through evidence gates |
 
-| Check | Command | Purpose |
-|-------|---------|---------|
-| Curation audit | `jf curation-audit` | Policy evaluation on the declared dependency tree |
-| Xray source audit | `jf audit --sca --secrets --sast` | SCA, Contextual Analysis, secrets, and SAST |
+### Shift Left Security
 
-No `node_modules`, Docker image, or build-info is required — both audits resolve from the committed `package-lock.json` and first-party source. A typical run completes in about one minute.
+Runs `jf audit --sca` against the committed `package-lock.json`. No install, image or build-info is needed, so developers get dependency findings shortly after pushing. It is **report-only** so teams can see the noise before deciding what should block. Results appear in the workflow log and in Xray.
 
-### DevSecOps Showcase (main)
+### DevSecOps CI
 
-Runs on pushes to `main` and via **workflow_dispatch**. Each run produces two published artifacts:
+1. Authenticate through OIDC and point npm at the `devsecops-npm-virtual` repository.
+2. Install (`jf npm install`) and test (`npm run test:ci`).
+3. Publish the npm package to `devsecops-npm-dev-local` and attach signed **test-results evidence** (`jf evd create`).
+4. Build the Docker image, scan it (informational), push it to `devsecops-docker-dev-local`, and attest SLSA build provenance, which `setup-jfrog-cli` ingests as Evidence.
+5. Publish **build-info**: one record tying the npm package, the image, its dependencies, the git commit and CI environment together.
+6. **Gate:** `jf build-scan` evaluates the whole build under the `devsecops-critical-gate-policy` (`fail_build` on Critical). A Critical finding exits non-zero and the promote job never runs. High and below are recorded by the observe-only policy.
+7. Apply build-info retention (`jf rt build-discard --max-builds=20`).
 
-| Artifact | Destination | Lifecycle stage |
-|----------|-------------|-----------------|
-| npm package `devsecops-node-api` | `devsecops-npm-dev-local` | DEV |
-| Docker image `devsecops-node-api:<run>` | `devsecops-docker-dev-local` | DEV |
+### DevSecOps Promote and Deploy
 
-Both artifacts are captured in a single build-info record, assembled into an AppTrust application version, promoted to QA, and released to PROD.
+Runs only if the CI job, including the Xray gate, succeeded. It promotes the **OCI image**, the deployable, from DEV to QA and then from QA to PROD with `jf rt docker-promote --source-tag=<build number> --copy=true`, then pulls the image from the **PROD repository** as the stand-in for a real deployment. The npm package is a build output and stays in DEV. The PROD job uses a GitHub Environment named `production`; add required reviewers in repository settings to turn it into a manual approval.
 
-Security and governance checks run throughout. In this demo configuration they **report findings but do not block** the run, so the full lifecycle always completes. Any gate can be switched to blocking mode in production use.
+It is a separate file called from CI so the same workflow can be run by hand to re-promote an earlier build (**Actions, DevSecOps Promote and Deploy, Run workflow**, enter the build number). Its first step re-runs the Xray gate (`jf build-scan --fail=true`) for that build, so a build that failed the gate cannot be promoted by hand.
 
----
+### Demonstrating a blocked promotion
 
-## Why shift left
+Run **DevSecOps CI** manually with **inject_vulnerable_dependency** set to true. The run adds `minimist@1.2.5` (Critical CVE-2021-44906) before install. On an instance that also has Curation, that package is blocked at install unless waived; `setup-platform.sh` adds a waiver for exactly that version in the sandbox so the run reaches the Xray gate. Tests pass and artifacts are published to DEV, but the build scan fails, the job fails, and **Promote and deploy** is skipped. The artifacts stay in DEV, which is where the retention policy below applies.
 
-The release pipeline on `main` takes several minutes: install, test, publish, Docker build and scan, build-info, AppTrust promotion. That is the right place for **artifact-level** controls — image scans, build scans, provenance attestation, lifecycle gates.
+### Provenance follows the image
 
-Dependency governance and source-level security are different. They can run from a lockfile and source tree alone, with no build, no image, and no build-info. Moving `jf curation-audit` and `jf audit` to a feature-branch workflow means developers get feedback roughly one minute after they push, instead of waiting for the full release pipeline on merge.
-
-| Feedback loop | Trigger | Typical duration | What you learn |
-|---------------|---------|------------------|----------------|
-| Shift Left Security | Push to `FEAT-*` | ~1 minute | Blocked packages, CVEs, secrets, SAST findings |
-| DevSecOps Showcase | Push to `main` | ~4 minutes | Build correctness, image scan, build scan, lifecycle promotion |
-
-Curation **enforcement** (the live 403 on blocked packages) still applies on `main` at `jf npm install`. The shift-left workflow adds an **earlier report** on the same policies.
-
-For differential PR scanning, PR comments, and autofix, [Frogbot](https://docs.jfrog.com/security/docs/frogbot) is the next step up from running `jf audit` directly in a workflow.
+The CI run attests SLSA build provenance for the image (`actions/attest-build-provenance`), and `setup-jfrog-cli` ingests it into Artifactory as signed Evidence on the image. When the image is promoted, the evidence is copied with it. In QA and PROD, open the image in the repository tree, then the **Evidence** tab, to see the same `slsa-provenance` predicate, still verified. That lets a deploy step or an auditor verify where the PROD image came from without going back to DEV. (Evidence is part of the Artifactory platform; it does not require AppTrust.)
 
 ---
 
-## Shift Left Security job
+## Optional: AppTrust example
 
-1. **Checkout** the repository.
-2. **Authenticate to JFrog** via OIDC (`setup-jfrog-cli`).
-3. **Point npm at Artifactory** (resolve-only through `devsecops-npm-virtual`).
-4. **Curation audit** (`jf curation-audit`) — observe-only in this lab.
-5. **Xray source audit** (`jf audit --sca --secrets --sast`) — SCA, Contextual Analysis, secrets, SAST; observe-only. Results appear in the workflow log and in Xray on the JFrog Platform.
+The basic pipeline above is a complete, working DevSecOps flow. AppTrust picks up where it stops: instead of promoting one image by tag, it creates an **application version** from the build-info (the npm package and the image together), then promotes that version through stages whose **gates** require evidence.
 
----
+**How to run it:** run **DevSecOps CI** manually and set **promotion** to `apptrust`. CI builds, scans and gates exactly as before. Then the `apptrust` job runs *instead of* the basic promote job, so the two never promote the same build. A normal push always uses the basic path.
 
-## DevSecOps Showcase — Job 1: Build, scan, and publish
+| | Basic path | AppTrust path |
+|---|---|---|
+| Unit promoted | The OCI image, selected by tag | An application version: npm package and image from one build |
+| Promotion control | The Xray gate before promotion | The Xray gate, then Unified Policy gates at each stage |
+| Evidence | Travels with the image, nothing enforces it | Required: the gates check that specific evidence exists |
+| Record | Build-info and the image's properties | A versioned release with an evaluation per stage |
 
-### Authenticate and configure
+**The gates** (created by `scripts/setup-apptrust.sh`, all in the `devsecops` project):
 
-1. **Checkout** the repository.
-2. **Authenticate to JFrog** via OIDC (`setup-jfrog-cli`). Every subsequent `jf` command runs in the context of the `devsecops` project.
-3. **Verify connectivity** with `jf rt ping` and `jf apptrust ping`.
-4. **Setup evidence signing key** — materialize `EVIDENCE_PRIVATE_KEY` for `jf evd create`.
-5. **Point npm at Artifactory** — dependencies resolve through `devsecops-npm-virtual`, which fronts a Curation-monitored remote (`devsecops-npm-remote`). Packages deploy to `devsecops-npm-dev-local`.
+| Gate | Mode | Requires |
+|------|------|----------|
+| QA entry | **Warning** | SLSA provenance on the image, and test-results evidence on the npm package |
+| PROD release | **Block** | The same two pieces of evidence |
 
-### Dependency install and build
+Both come from the basic pipeline, so a normal run passes every gate. QA entry only warns, so a missing item shows up in the promote evaluation without stopping the run. PROD release blocks.
 
-6. **Install dependencies** (`jf npm install`) through the curated virtual repository. Each package is evaluated by Curation at resolution time — this is the live enforcement control on `main`.
-7. **Run tests** (`npm run test:ci`) — executes the `node:test` suite, emits JUnit XML, and hard-fails the workflow on error.
-8. **Publish the npm package** (`jf npm publish`) to `devsecops-npm-dev-local`. The semver is bumped to `APP_VERSION` (`1.0.<run_number>`) before publish so each run produces a distinct package version.
-9. **Attach test-results evidence** (`jf evd create`) — converts the JUnit report to a `https://jfrog.com/evidence/test-results/v1` predicate and attaches signed evidence to the published npm package.
-10. **Prune dev dependencies** so the Docker image carries production packages only.
-11. **Build the Docker image** (`jf docker build`). The base image (`node:20-alpine`) resolves through `devsecops-docker-virtual`, which fronts a Curation-monitored Docker remote.
-12. **Scan the image locally** (`jf docker scan`) — OS-layer vulnerabilities and secrets in container layers.
-13. **Push the image** (`jf docker push`) to `devsecops-docker-dev-local`. The image and its layers are recorded in build-info.
+**Show a blocked release:** run CI with `promotion=apptrust` and **skip_test_evidence** set to true. The npm package is published without its test-results evidence. QA entry promotes with a `warn` decision (the evaluation names the unmet test-results gate), and then **Release to PROD** is refused by the release gate. The step fails, the deploy step is skipped, and the image never reaches the PROD repository.
 
-### Provenance, build-info, and build scan
-
-14. **Resolve the image digest** for the SLSA attestation subject.
-15. **Attest SLSA build provenance** (`actions/attest-build-provenance`) bound to the OCI image. The `setup-jfrog-cli` post-job automatically ingests the Sigstore bundle as JFrog Evidence.
-16. **Collect build environment** (`jf rt build-collect-env`) — CI runner metadata.
-17. **Attach git metadata** (`jf rt build-add-git`) — commit SHA, branch, message.
-18. **Publish build-info** (`jf rt build-publish`) to `devsecops-build-info`.
-19. **Scan the published build** (`jf build-scan`) — Xray evaluates the full artifact graph (npm package + Docker image + dependencies).
-20. **Verify build-info** is resolvable in the project-scoped repository before the release job starts.
-
-Source-level Xray audit (SCA, secrets, SAST) and Curation pre-install audit run on feature branches via **Shift Left Security**, not in this job.
+**Setup and entitlement:** run `scripts/setup-apptrust.sh` once. It is idempotent and never deletes anything. It creates the npm QA and PROD repositories mapped to the QA and PROD stages, enables QA as a promotion stage, creates the `devsecops-node-api` application, and creates the rules and policies above. It requires an AppTrust entitlement, which the target customer does not currently have, so treat this as a reference for what an upgrade would add.
 
 ---
 
-## DevSecOps Showcase — Job 2: AppTrust version lifecycle
+## Why these design choices
 
-Runs after the build job succeeds.
-
-21. **Create an application version** (`jf apptrust version-create`) for application `devsecops-node-api`, sourcing the build-info from step 18. The version is auto-assigned to the **DEV** stage because all artifacts reside in DEV-mapped repositories.
-22. **Promote to QA** (`jf apptrust version-promote … QA`) — artifacts are copied into QA-stage-mapped repositories. Unified Policy gates at QA entry check for **SLSA provenance evidence** on the Docker image (satisfied by step 15) and **test-results evidence** on the npm package (satisfied by step 9).
-23. **Release to PROD** (`jf apptrust version-release`) — artifacts are copied into PROD-stage-mapped repositories. A Unified Policy gate at PROD release checks for **Xray SARIF evidence** (intentionally unsatisfied in this demo, producing a warning that does not block the release).
-
-Gate results are written to the GitHub Actions job summary.
-
----
-
-## DevSecOps Showcase — Job 3: Curation block demonstration
-
-Runs in parallel with the release job. Does not affect the overall workflow result.
-
-24. Attempts to install `lodash@4.17.21` through the curated npm virtual repository. Curation blocks the package (Critical CVE) with a 403.
-25. Runs `jf curation-audit` on the blocked dependency set to surface the policy decision in the log.
-
-This job illustrates the one control that *is* genuinely blocking in this environment: Curation's platform-wide policies reject packages with Critical CVEs, malicious content, immature releases, or missing licenses.
+| Choice | Why | Where you might depart |
+|--------|-----|------------------------|
+| OIDC instead of access tokens | Short-lived credentials, nothing to rotate or leak | Self-hosted JPD must be reachable from GitHub, or use self-hosted runners |
+| Virtual repository in front of local and remote | One URL for developers and CI; remote cache protects against upstream outages | Add more remotes or local repos as teams grow |
+| One JFrog Project | Scopes repos, builds, policies and permissions for a team | Many teams on one instance usually means one Project each |
+| Promote the image with `docker-promote` | One built-in, server-side command per hop; supports retagging (`--target-tag`); evidence travels with the image | Add `jf rt copy` for other package types, or Release Bundles (separate entitlement) to promote several artifacts as one release |
+| Gate on Critical only | Gives a blocking control without stopping every build on day one | Tighten to High, add license policies, or require a fix to be available |
+| Shift-left is report-only | See the findings before enforcing | Switch `--fail=false` to `--fail=true` once triaged |
+| Promote by copy | Audit trail stays intact; retention is applied per stage | Use move to keep DEV small. `docker-promote` moves unless you pass `--copy=true` |
+| Lockfile-only audit | Fast feedback with no build | Frogbot adds PR comments and differential scanning |
 
 ---
 
-## Sequence diagram
+## Retention
 
-```mermaid
-sequenceDiagram
-    actor Dev as Developer
-    participant GHA as GitHub Actions
-    participant OIDC as GitHub OIDC
-    participant JF as JFrog Platform
-    participant Cur as Curation
-    participant Xray as Xray
-    participant AT as AppTrust
+Two controls keep a shared instance from filling up:
 
-    Dev->>GHA: Push to FEAT-* branch
+* **Cleanup policy** `devsecops-dev-cleanup`, created by `scripts/setup-platform.sh`: deletes DEV-stage npm and Docker packages in this project older than 30 days, always keeping the 3 newest versions. It is created **disabled with no schedule**. Preview with a dry run before running it:
 
-    Note over GHA,JF: Workflow — Shift Left Security
+  ```bash
+  jf api -X PUT "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"
+  ```
 
-    GHA->>OIDC: Request OIDC token
-    OIDC->>JF: Exchange for JFrog access token
-    GHA->>JF: jf npmc (virtual repo, resolve-only)
-    GHA->>Cur: jf curation-audit
-    Cur-->>GHA: Policy evaluation results
-    GHA->>Xray: jf audit (SCA, CA, secrets, SAST)
-    Xray-->>GHA: Vulnerabilities + applicability
+  In the UI: **Administration, Artifactory Settings, Retention Policies**. Requires Artifactory 7.111 or later for the `*InDays` criteria.
+* **Build-info retention**: each CI run keeps the 20 most recent build records.
 
-    Dev->>GHA: Merge to main (or workflow_dispatch)
-
-    Note over GHA,JF: Workflow — DevSecOps Showcase
-
-    GHA->>OIDC: Request OIDC token
-    OIDC->>JF: Exchange for JFrog access token
-    GHA->>JF: jf npmc (virtual repo + deploy target)
-    GHA->>Cur: jf npm install (via curated remote)
-    Cur-->>GHA: Packages permitted or blocked (403)
-    GHA->>GHA: npm run test:ci (JUnit XML)
-    GHA->>JF: jf npm publish → npm-dev-local (DEV)
-    GHA->>JF: jf evd create (test-results evidence on npm package)
-    GHA->>JF: jf docker build (curated base image)
-    GHA->>Xray: jf docker scan (image)
-    Xray-->>GHA: Layer vulnerabilities
-    GHA->>JF: jf docker push → docker-dev-local (DEV)
-    GHA->>GHA: Attest SLSA build provenance
-    GHA->>JF: Post-job ingests Evidence (Sigstore bundle)
-    GHA->>JF: jf rt build-publish → devsecops-build-info
-    GHA->>Xray: jf build-scan
-    Xray-->>GHA: Build-level violations
-
-    Note over GHA,AT: Job — AppTrust version lifecycle
-
-    GHA->>AT: version-create (from build-info)
-    AT-->>GHA: Version assigned to DEV
-    GHA->>AT: version-promote → QA
-    AT->>JF: Copy artifacts to QA repos
-    AT-->>GHA: SLSA + test-results gates at QA entry — pass
-    GHA->>AT: version-release → PROD
-    AT->>JF: Copy artifacts to PROD repos
-    AT-->>GHA: SARIF gate at PROD release — warning
-
-    Note over GHA,Cur: Job — Curation block demo
-
-    GHA->>Cur: jf npm install lodash@4.17.21
-    Cur-->>GHA: 403 — Critical CVE blocked
-    GHA->>Cur: jf curation-audit
-    Cur-->>GHA: Blocked package report
-```
+Promoted copies in the QA and PROD repositories are outside the policy's scope. Builds blocked by the Xray gate stay in DEV, so the policy reclaims them.
 
 ---
 
 ## Platform layout
 
-All resources belong to the **`devsecops`** JFrog Project on `tomjpd2.jfrog.io`.
+All resources belong to the **`devsecops`** JFrog Project.
 
 ```
-devsecops-npm-remote (curated)  ──┐
-                                   ├── devsecops-npm-virtual  →  resolve
+devsecops-npm-remote           ──┐
+                                  ├── devsecops-npm-virtual  →  resolve
 devsecops-npm-dev-local  (DEV)  ──┘
-devsecops-npm-qa-local   (QA)
-devsecops-npm-prod-local (PROD)
 
-devsecops-docker-remote (curated) ──┐
-                                     ├── devsecops-docker-virtual  →  base image
+devsecops-docker-remote          ──┐
+                                    ├── devsecops-docker-virtual  →  base image
 devsecops-docker-dev-local  (DEV)  ──┘
 devsecops-docker-qa-local   (QA)
 devsecops-docker-prod-local (PROD)
 
 devsecops-build-info  →  build-info storage
-devsecops-node-api    →  AppTrust application
 ```
 
-Lifecycle stages: **DEV → QA → PROD** (promote through DEV and QA; release into PROD).
+Xray policies and watches: `devsecops-observe-only-policy` (High+, report only) and `devsecops-critical-gate-policy` (Critical, `fail_build`), each with a repository or build watch.
 
 ---
 
 ## Running the workflows
 
-### Shift Left Security
+* **Shift Left Security:** push to a `FEAT-*` branch, or run it manually from the Actions tab.
+* **DevSecOps CI:** push to `main`, or run it manually (optionally with the vulnerable dependency switch).
+* **Promote and Deploy:** runs automatically after a passing CI run, or manually with a build number.
+* **AppTrust example (optional):** run CI manually with `promotion` set to `apptrust`. Run `scripts/setup-apptrust.sh` first.
 
-1. Create or push to a branch matching `FEAT-*` (for example `FEAT-12345`).
-2. Or open **Actions → Shift Left Security → Run workflow** (workflow file must exist on the default branch; select the feature branch ref in the dropdown).
-
-### DevSecOps Showcase
-
-1. Push to `main`, or open **Actions → DevSecOps Showcase → Run workflow**.
-2. Optionally set `app_version` (SemVer). Defaults to `1.0.<run_number>`.
-3. Three jobs run: **Build, scan, and publish**, **AppTrust version lifecycle**, and **Curation block demonstration**.
+Provision the platform first with `scripts/setup-platform.sh` (idempotent, needs the `jf` CLI configured for the sandbox).
 
 Required repository variables:
 
@@ -245,17 +159,14 @@ Required repository secret:
 
 | Where | What |
 |-------|------|
-| GitHub → Actions → **Shift Left Security** | Curation table and Xray findings on feature branches |
-| Artifactory → `devsecops-npm-dev-local` | Published npm package |
-| Artifactory → `devsecops-npm-dev-local` → `devsecops-node-api` → Evidence | Signed test-results evidence (`Quality` category) on the npm package |
-| Artifactory → `devsecops-docker-dev-local` | Docker image tagged with the run number |
-| Artifactory → Builds → `devsecops-node-api` | Build-info with npm + Docker modules |
-| Xray → Violations | Build scan findings (main pipeline) |
-| Xray → Contextual Analysis | Applicable vs. not-applicable vulnerability results (shift-left and build scan) |
-| Evidence | SLSA provenance on the Docker image (ingested from GitHub attestation) |
-| AppTrust → `devsecops-node-api` | Application version at PROD, promoted through QA |
-| GitHub → Actions job summary | AppTrust gate results from promote and release |
-| Curation demo job log | 403 block on `lodash@4.17.21` |
+| GitHub, Actions | The three workflows, the gate result in the job summary, and the promote job |
+| Artifactory, `devsecops-npm-dev-local` | Published npm package and its signed test-results evidence |
+| Artifactory, `devsecops-docker-dev-local` | Docker image tagged with the run number (a re-run adds an attempt suffix, for example `21.2`), with SLSA provenance evidence |
+| Artifactory, `devsecops-docker-qa-local` and `-prod-local` | The promoted image after a passing run, with its SLSA provenance on the Evidence tab |
+| AppTrust, `devsecops-node-api` (optional example) | The application version, its stage, and the QA entry and PROD release evaluations |
+| Artifactory, Builds, `devsecops-node-api` | Build-info with npm and Docker modules |
+| Xray, Violations | Build-scan findings. A failed gate shows the Critical violation. |
+| Administration, Retention Policies | `devsecops-dev-cleanup` and its dry-run results |
 
 ---
 
@@ -269,28 +180,14 @@ A minimal Express API with three endpoints:
 | `POST` | `/config` | Parse a JSON5 configuration body |
 | `GET` | `/releases?range=` | Validate a semver range from query parameters |
 
-The dependency set is chosen so Xray Contextual Analysis produces both **applicable** findings (vulnerable functions called with user input) and **not applicable** findings (vulnerable library present but unreachable from the code).
+The dependency set (`json5`, `moment`, `semver`) intentionally includes older versions with High-severity advisories, so the observe-only policy and Xray have findings to report while the Critical-only gate still passes.
 
 ---
 
-## Gate posture in this demo
+## Notes
 
-**Every policy violation, unmet security control, and failed gate in this lab is intentionally ignored so the pipeline always runs to completion.** Steps use `continue-on-error: true`, `--fail=false`, or warning-mode AppTrust gates. This is a **teaching artifact**, not a reference configuration for production.
-
-In a real environment, **any one** of the following could be a legitimate hard stop. The pipeline would not proceed until the finding is remediated or a documented, time-bound exception (waiver) is approved:
-
-| Control | What it catches | How to make it blocking in production |
-|---------|-----------------|--------------------------------------|
-| Curation (dependency download) | Critical CVEs, malicious packages, immature releases, missing licenses | Already blocking at resolution (403) — the live control |
-| Curation audit (pre-install report) | Same policies, reported before download | Remove `continue-on-error` / `\|\| true`; fail the job on blocked packages |
-| Xray source audit | SCA, Contextual Analysis, secrets, SAST | `jf audit --fail=true` with `--project` or `--watches` |
-| Xray Docker image scan | OS-layer CVEs, secrets in container layers | `jf docker scan --fail=true` |
-| Xray build scan | Violations across the full artifact graph | `jf build-scan --fail=true` |
-| Xray policy (platform) | Policy-matched violations on indexed artifacts | `fail_build: true` on the policy rule |
-| AppTrust QA entry gate | Missing SLSA provenance evidence | Unified Policy gate `mode: block` |
-| AppTrust QA entry gate | Missing test-results evidence on npm package | Unified Policy gate `mode: block` |
-| AppTrust PROD release gate | Missing Xray SARIF evidence | Unified Policy gate `mode: block` |
-
-When a control is blocking, the remediation path is to fix the finding (upgrade a dependency, remove a secret, patch the image). The alternative is a formal exception — for example a Curation waiver for a specific package version, or an AppTrust evidence waiver — with owner, expiry, and risk acceptance documented.
-
-Curation enforcement at download time is the one control that is **always active** in this demo, regardless of observe-only settings elsewhere. The main build uses a dependency set that passes Curation; the separate demo job shows what happens when a blocked package is requested.
+* **Partly exercised:** the gate policy, gate watch and cleanup policy were created on the sandbox and a cleanup dry run was accepted. A normal run passes the gate end to end (build, QA, PROD, deploy), and the injected-dependency run is stopped by the gate with promotion skipped. Base-image findings are excluded from the gate by Skip base image, which needs Base Image Detection to be active.
+* **Curation:** `setup-platform.sh` still configures Curation waivers for the Docker base image because the sandbox's curated remote needs them, plus a one-version waiver for `minimist@1.2.5` used by the blocked-run demo. Customers without a Curation entitlement can use a plain remote repository.
+* **Promotion is by tag:** `docker-promote` selects the image by tag (the run number, with an attempt suffix on re-runs), not by build. Tags are mutable, so the promote workflow re-runs the Xray gate on the same build number first. `docker-promote` has no dry-run. Always pass `--source-tag`; without it every tag of the image is promoted.
+* **Evidence on promotion (verified on the sandbox):** the signed SLSA provenance on the DEV image is copied with it by `jf rt docker-promote --copy=true`. The copy has its own evidence file in the target repository's `.evidence` folder and still reports as verified, including when the image is retagged. Not yet verified: what happens to the promoted copy's evidence if the DEV image is later deleted by the cleanup policy, and the `--copy=false` (move) behavior.
+* **Production posture:** the Critical gate is a starting point, not a recommendation. Policies, severity thresholds and exception handling should follow your risk requirements.

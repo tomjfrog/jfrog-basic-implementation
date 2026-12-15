@@ -1,16 +1,32 @@
-# DevSecOps showcase — full JFrog Platform pipeline (tomjpd2).
-# Publishes artifacts and promotes an AppTrust version to PROD on main.
-name: DevSecOps Showcase
+# DevSecOps CI — build, validate, publish, and gate (tomjpd2).
+# Publishes artifacts to DEV, scans the build with Xray, and only then hands off to a
+# reusable promotion workflow: promote.yml (default) or apptrust.yml (optional example).
+# A failing Xray gate stops promotion.
+name: DevSecOps CI
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      app_version:
-        description: "AppTrust version (SemVer). Defaults to 1.0.<run_number>."
+      inject_vulnerable_dependency:
+        description: "Demo: add a Critical-CVE dependency so the Xray gate fails and promotion is skipped."
         required: false
-        type: string
+        default: false
+        type: boolean
+      promotion:
+        description: "How to promote after the gate: basic (docker-promote, no extra entitlement) or apptrust (AppTrust example, needs the entitlement)."
+        required: false
+        default: basic
+        type: choice
+        options:
+          - basic
+          - apptrust
+      skip_test_evidence:
+        description: "AppTrust demo: do not attach test-results evidence, so the PROD release gate blocks (QA entry only warns)."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   id-token: write
@@ -20,19 +36,43 @@ permissions:
 env:
   JF_PROJECT: ${{ vars.JF_PROJECT }}
   BUILD_NAME: devsecops-node-api
-  BUILD_NUMBER: ${{ github.run_number }}
-  APP_VERSION: ${{ inputs.app_version || format('1.0.{0}', github.run_number) }}
-  IMAGE: ${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-dev-local/devsecops-node-api:${{ github.run_number }}
   BASE_IMAGE: ${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-dev-local/library/node:20-alpine
 
 jobs:
   build:
     name: Build, scan, and publish
     runs-on: ubuntu-latest
+    outputs:
+      build_number: ${{ steps.identity.outputs.build_number }}
+      app_version: ${{ steps.identity.outputs.app_version }}
     steps:
       # Source checkout — required for jf rt build-add-git and npm test.
       - name: Checkout
         uses: actions/checkout@v4
+
+      # Build identity: build number, npm version and image tag. github.run_number stays
+      # the same when a run is re-run, which would republish the same npm version and
+      # Docker tag (a 409), so later attempts get a suffix. First attempts are unchanged:
+      # build 21, version 1.0.21, tag 21. A second attempt is 21.2, 1.0.21-r2, tag 21.2.
+      - name: Derive build identity
+        id: identity
+        env:
+          REGISTRY: ${{ vars.JF_DOCKER_REGISTRY }}
+        run: |
+          if [ "${GITHUB_RUN_ATTEMPT}" = "1" ]; then
+            BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+            APP_VERSION="1.0.${GITHUB_RUN_NUMBER}"
+          else
+            BUILD_NUMBER="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            APP_VERSION="1.0.${GITHUB_RUN_NUMBER}-r${GITHUB_RUN_ATTEMPT}"
+          fi
+          {
+            echo "BUILD_NUMBER=${BUILD_NUMBER}"
+            echo "APP_VERSION=${APP_VERSION}"
+            echo "IMAGE=${REGISTRY}/devsecops-docker-dev-local/devsecops-node-api:${BUILD_NUMBER}"
+          } >> "$GITHUB_ENV"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
 
       # Node runtime for npm test (dependencies resolved via jf npm, not npmjs.org).
       - name: Setup Node.js
@@ -41,7 +81,8 @@ jobs:
           node-version: "20"
 
       # Exchange GitHub OIDC token for a short-lived JFrog access token.
-      # JF_PROJECT scopes every subsequent jf command to the devsecops project (req 7).
+      # No long-lived JFrog credential is stored in GitHub.
+      # JF_PROJECT scopes every subsequent jf command to the devsecops project.
       - name: Setup JFrog CLI
         id: jfrog-cli
         uses: jfrog/setup-jfrog-cli@v5
@@ -54,20 +95,20 @@ jobs:
 
       # Cheap auth assertion — fails fast with a clear message if OIDC mapping is wrong.
       - name: Verify JFrog connectivity
-        run: |
-          jf rt ping
-          jf apptrust ping
+        run: jf rt ping
 
       # Materialize the evidence signing key outside the repo so it is never packed by npm publish.
       - name: Setup evidence signing key
+        env:
+          EVIDENCE_PRIVATE_KEY: ${{ secrets.EVIDENCE_PRIVATE_KEY }}
         run: |
-          printf '%s\n' "${{ secrets.EVIDENCE_PRIVATE_KEY }}" > "${RUNNER_TEMP}/evidence.key"
+          printf '%s\n' "${EVIDENCE_PRIVATE_KEY}" > "${RUNNER_TEMP}/evidence.key"
           chmod 600 "${RUNNER_TEMP}/evidence.key"
           openssl pkey -in "${RUNNER_TEMP}/evidence.key" -check -noout
           echo "EVIDENCE_KEY_PATH=${RUNNER_TEMP}/evidence.key" >> "$GITHUB_ENV"
 
-      # Resolve dependencies through the Curation-monitored virtual repo and set
-      # the npm publish target. Every package is evaluated by Curation on the way in (req 1).
+      # Resolve dependencies through the virtual repo (local + remote cache) and set
+      # the npm publish target.
       - name: Point npm at Artifactory
         run: |
           jf npmc --server-id-resolve setup-jfrog-cli-server \
@@ -75,7 +116,13 @@ jobs:
                   --repo-resolve devsecops-npm-virtual \
                   --repo-deploy devsecops-npm-dev-local
 
-      # Install dependencies from the curated remote via the virtual repo.
+      # Demo switch: add minimist@1.2.5 (Critical CVE-2021-44906) before install so the
+      # Xray build scan below fails the gate. Only runs when the dispatch input is true.
+      - name: Inject vulnerable dependency (gate demo)
+        if: ${{ inputs.inject_vulnerable_dependency }}
+        run: npm pkg set dependencies.minimist=1.2.5
+
+      # Install dependencies through the virtual repo.
       # --build-name/number/project attach this step to build-info.
       - name: Install dependencies
         run: |
@@ -84,16 +131,15 @@ jobs:
             --build-number="${BUILD_NUMBER}" \
             --project="${JF_PROJECT}"
 
-      # Build correctness gate — the only intentional hard failure in this workflow.
+      # Build correctness gate — fails the workflow if any test fails.
       - name: Run tests
         run: |
           mkdir -p test-results
           npm run test:ci
 
-      # Pack and publish the npm package to the DEV-stage-mapped local repo (req 10).
-      # Version tracks APP_VERSION (1.0.<run>) so each run publishes a fresh semver and
-      # does not attempt to overwrite artifacts locked by AppTrust lifecycle promotion.
-      # Do not use --scan; it skips upload on vulnerabilities (blocking behaviour).
+      # Pack and publish the npm package to the DEV-stage-mapped local repo.
+      # Version tracks the run number (1.0.<run>) so each run publishes a fresh semver.
+      # Do not use --scan; it skips upload on vulnerabilities and hides what Xray found.
       - name: Publish npm package
         run: |
           npm version "${APP_VERSION}" --no-git-tag-version --allow-same-version
@@ -104,6 +150,7 @@ jobs:
 
       # Attach signed test-results evidence to the published npm package version.
       - name: Attach test-results evidence to npm package
+        if: ${{ !inputs.skip_test_evidence }}
         run: |
           node scripts/junit-to-evidence.mjs
 
@@ -123,22 +170,23 @@ jobs:
       - name: Prune dev dependencies
         run: npm prune --omit=dev
 
-      # Authenticate Docker to the Artifrog registry using the OIDC-derived CLI config.
+      # Authenticate Docker to the Artifactory registry using the OIDC-derived CLI config.
       - name: Docker login
         run: jf docker login "${{ vars.JF_DOCKER_REGISTRY }}"
 
       # Pre-pull the seeded base image from dev-local (OIDC-safe). The Dockerfile
       # still resolves through docker-virtual; dev-local is a member repo so the
-      # virtual FROM line hits this copy without a curated-remote pull in CI.
+      # virtual FROM line hits this copy without a remote pull in CI.
       - name: Pull base image
         run: jf docker pull "${BASE_IMAGE}"
 
-      # Build the container image. Base layer resolves through devsecops-docker-virtual (curated).
+      # Build the container image. Base layer resolves through devsecops-docker-virtual.
       - name: Build Docker image
         run: jf docker build --pull -t "${IMAGE}" .
 
-      # Pre-push image scan — OS layers and secrets. Observe-only (--fail=false).
-      - name: Xray scan (Docker image)
+      # Pre-push image scan — informational. The enforcing gate is the build scan below,
+      # which evaluates the npm package and the image together under one policy.
+      - name: Xray scan (Docker image, informational)
         continue-on-error: true
         run: |
           jf docker scan "${IMAGE}" \
@@ -146,7 +194,7 @@ jobs:
             --fail=false \
             --extended-table
 
-      # Push to DEV-stage-mapped docker repo and record image + layers in build-info (req 9).
+      # Push to DEV-stage-mapped docker repo and record image + layers in build-info.
       - name: Push Docker image
         id: push
         run: |
@@ -155,10 +203,8 @@ jobs:
             --build-number="${BUILD_NUMBER}" \
             --project="${JF_PROJECT}"
 
-          # OCI manifest digest for SLSA attestation (req 8). Use the local image
-          # reference — RepoDigests is populated after push. Avoid jf api | jq here;
-          # storage API file checksums differ from the manifest digest and the CLI
-          # log line on stdout breaks jq in CI.
+          # OCI manifest digest for the SLSA attestation. Use the local image
+          # reference — RepoDigests is populated after push.
           DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}" | cut -d@ -f2)
           if [ -z "$DIGEST" ]; then
             DIGEST=$(docker inspect --format='{{.Id}}' "${IMAGE}")
@@ -177,106 +223,90 @@ jobs:
           subject-name: oci://${{ vars.JF_DOCKER_REGISTRY }}/devsecops-docker-dev-local/devsecops-node-api
           subject-digest: ${{ steps.push.outputs.digest }}
 
-      # Collect CI environment variables into build-info (req 5).
+      # Collect CI environment variables into build-info.
       - name: Collect build environment
         run: |
           jf rt build-collect-env "${BUILD_NAME}" "${BUILD_NUMBER}" \
             --project="${JF_PROJECT}"
 
-      # Attach git commit metadata to build-info (req 5).
+      # Attach git commit metadata to build-info.
       - name: Add git metadata
         run: |
           jf rt build-add-git "${BUILD_NAME}" "${BUILD_NUMBER}" \
             --project="${JF_PROJECT}"
 
-      # Publish build-info to devsecops-build-info (req 5).
+      # Publish build-info to devsecops-build-info.
       - name: Publish build-info
         run: |
           jf rt build-publish "${BUILD_NAME}" "${BUILD_NUMBER}" \
             --project="${JF_PROJECT}"
 
-      # Scan the published build against Xray policies. Observe-only (--fail=false) (req 6).
-      - name: Xray build scan
-        continue-on-error: true
-        run: |
-          jf build-scan "${BUILD_NAME}" "${BUILD_NUMBER}" \
-            --project="${JF_PROJECT}" \
-            --fail=false
-
-      # Assert build-info is resolvable in the project-scoped repo before AppTrust references it.
+      # Assert build-info is resolvable in the project-scoped repo before scanning it.
       - name: Verify build-info published
         run: |
           jf rt curl -sf "/api/build/${BUILD_NAME}/${BUILD_NUMBER}?project=${JF_PROJECT}" \
             | jq -er '.buildInfo.name' >/dev/null
 
-  release:
-    name: AppTrust version lifecycle
+      # THE GATE. Xray evaluates the full artifact graph (npm package + Docker image +
+      # dependencies) against the project's watches. The Critical-severity policy has
+      # fail_build enabled, so a Critical finding exits non-zero (exit code 3) and the
+      # promote job never runs. High and below are reported but do not block.
+      - name: Xray build scan (gate)
+        id: gate
+        run: |
+          jf build-scan "${BUILD_NAME}" "${BUILD_NUMBER}" \
+            --project="${JF_PROJECT}" \
+            --vuln \
+            --fail=true
+
+      # Keep build-info records bounded (see the retention section of the README).
+      # Housekeeping only: never let it block promotion if the identity lacks delete rights.
+      - name: Apply build-info retention
+        continue-on-error: true
+        run: |
+          jf rt build-discard "${BUILD_NAME}" \
+            --max-builds=20 \
+            --project="${JF_PROJECT}"
+
+      # Job summary: the first thing someone sees when opening the run.
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### Build ${BUILD_NUMBER}: ${BUILD_NAME} ${APP_VERSION}"
+            if [ "${{ steps.gate.outcome }}" = "success" ]; then
+              echo "Xray gate: **passed**. Promotion to QA and PROD proceeds."
+            elif [ "${{ steps.gate.outcome }}" = "failure" ]; then
+              echo "Xray gate: **failed**. Artifacts remain in DEV; promotion is skipped."
+            else
+              echo "Xray gate: **not reached** (an earlier step failed)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Basic promotion: separate workflow file, called only if the build job (including the
+  # Xray gate) succeeded. Runs on push and by default.
+  promote:
+    name: Promote and deploy
     needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Setup JFrog CLI
-        uses: jfrog/setup-jfrog-cli@v5
-        env:
-          JF_URL: ${{ vars.JF_URL }}
-          JF_PROJECT: ${{ vars.JF_PROJECT }}
-        with:
-          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
-          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
+    if: ${{ inputs.promotion != 'apptrust' }}
+    uses: ./.github/workflows/promote.yml
+    with:
+      build_number: ${{ needs.build.outputs.build_number }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
 
-      # Assemble an AppTrust application version from the published build-info (req 11).
-      # repo-key is mandatory — default artifactory-build-info would 404 for project-scoped builds.
-      - name: Create application version
-        run: |
-          jf apptrust version-create devsecops-node-api "${APP_VERSION}" \
-            --source-type-builds="name=${BUILD_NAME}, id=${BUILD_NUMBER}, repo-key=${JF_PROJECT}-build-info" \
-            --skip-unassigned=true \
-            --tag="${GITHUB_SHA}" \
-            --format=json | tee version-create.json
-
-      # Promote DEV -> QA (non-prod to non-prod). Crosses warning-mode SLSA gate at QA entry.
-      - name: Promote to QA
-        if: false
-        run: |
-          jf apptrust version-promote devsecops-node-api "${APP_VERSION}" QA \
-            --format=json | tee version-promote-qa.json
-          echo "### AppTrust promote QA" >> "$GITHUB_STEP_SUMMARY"
-          cat version-promote-qa.json >> "$GITHUB_STEP_SUMMARY"
-
-      # Release to PROD. Crosses warning-mode SARIF gate (intentionally unsatisfied).
-      - name: Release to PROD
-        if: false
-        run: |
-          jf apptrust version-release devsecops-node-api "${APP_VERSION}" \
-            --format=json | tee version-release-prod.json
-          echo "### AppTrust release PROD" >> "$GITHUB_STEP_SUMMARY"
-          cat version-release-prod.json >> "$GITHUB_STEP_SUMMARY"
-
-  curation-demo:
-    name: Curation block demonstration
+  # AppTrust example: runs instead of the basic promotion when promotion=apptrust.
+  apptrust:
+    name: AppTrust release
     needs: build
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Setup JFrog CLI
-        uses: jfrog/setup-jfrog-cli@v5
-        env:
-          JF_URL: ${{ vars.JF_URL }}
-          JF_PROJECT: ${{ vars.JF_PROJECT }}
-        with:
-          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER }}
-          oidc-audience: ${{ vars.JF_OIDC_AUDIENCE }}
-
-      # Isolated demo: lodash@4.17.21 carries Critical CVE-2026-4800 and is blocked by Curation.
-      # continue-on-error on the job keeps the overall workflow green.
-      - name: Attempt blocked package install
-        run: |
-          mkdir -p /tmp/curation-demo && cd /tmp/curation-demo
-          echo '{"name":"curation-demo","version":"1.0.0"}' > package.json
-          jf npmc --server-id-resolve setup-jfrog-cli-server \
-                  --repo-resolve devsecops-npm-virtual
-          jf npm install lodash@4.17.21 || echo "Expected Curation block (403)"
-
-      - name: Curation audit on blocked package
-        run: |
-          cd /tmp/curation-demo
-          jf curation-audit --format=table || true
+    if: ${{ inputs.promotion == 'apptrust' }}
+    uses: ./.github/workflows/apptrust.yml
+    with:
+      build_number: ${{ needs.build.outputs.build_number }}
+      app_version: ${{ needs.build.outputs.app_version }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
