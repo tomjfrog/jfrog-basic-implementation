@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DevSecOps on the JFrog Platform: a working walkthrough</title>
+<meta name="claude:search" content="A dark, interactive walkthrough of a working DevSecOps pipeline on the JFrog Platform. Jump between sections, click through the pipeline stepper, try a retention-policy simulator, and explore how Xray and another scanner can coexist. Includes presenter cues and a printable technical one-pager. Resembles a technical slide deck or runbook.">
+<style>
+:root{
+  --bg-primary:#0d1117; --bg-secondary:#111827; --bg-card:#1a2332; --bg-card-feature:#1a3a2a;
+  --bg-card-dark:#1e2433; --bg-risk:#3d1a1a; --accent-green:#40c057; --accent-green-light:#69db7c;
+  --accent-red:#e03131; --accent-blue:#1c3a6e; --text-primary:#ffffff; --text-secondary:#a0aec0;
+  --border-card:#2d3748; --amber:#f5a623;
+  --sans:"Open Sans",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg-primary);color:var(--text-primary);font-family:var(--sans);line-height:1.6;font-size:16px}
+a{color:var(--accent-green-light)}
+code,.mono{font-family:var(--mono);font-size:.85em}
+code{background:#0d1117;border:1px solid var(--border-card);border-radius:4px;padding:1px 6px;color:#a8ff78}
+pre{background:#0d1117;border:1px solid var(--border-card);border-radius:6px;padding:14px 16px;overflow:auto;margin:12px 0;font-family:var(--mono);font-size:.85rem;color:#a8ff78;line-height:1.55}
+pre .w{color:#fff}
+h1,h2,h3{line-height:1.2;margin:0 0 .5em}
+h1{font-size:3rem;font-weight:800;color:var(--accent-green)}
+h2{font-size:2rem;font-weight:700;color:var(--accent-green)}
+h3{font-size:1.1rem;font-weight:700}
+p{margin:.5em 0 1em}
+ul.sq{list-style:none;padding:0;margin:.5em 0 1em}
+ul.sq li{padding-left:1.4em;position:relative;margin:.35em 0}
+ul.sq li:before{content:"\25AA";position:absolute;left:0;color:var(--text-primary)}
+.muted{color:var(--text-secondary)}
+.cap{font-style:italic;color:var(--accent-green);font-size:.85rem}
+
+/* layout */
+.topbar{position:sticky;top:0;z-index:20;background:rgba(13,17,23,.96);border-bottom:1px solid var(--border-card);
+  display:flex;gap:14px;align-items:center;padding:10px 20px;flex-wrap:wrap}
+.brand{font-weight:800;color:var(--accent-green);letter-spacing:.02em}
+.spacer{flex:1}
+.seg{display:inline-flex;border:1px solid var(--border-card);border-radius:8px;overflow:hidden}
+.seg button{background:var(--bg-card);color:var(--text-secondary);border:0;padding:6px 12px;font:inherit;font-size:.85rem;cursor:pointer}
+.seg button.on{background:var(--bg-card-feature);color:var(--text-primary);box-shadow:inset 0 -2px 0 var(--accent-green)}
+.btn{background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-card);border-radius:8px;padding:6px 12px;font:inherit;font-size:.85rem;cursor:pointer}
+.btn:hover{border-color:var(--accent-green)}
+.shell{display:grid;grid-template-columns:230px minmax(0,1fr);gap:0;max-width:1320px;margin:0 auto}
+nav.side{position:sticky;top:54px;align-self:start;height:calc(100vh - 54px);overflow:auto;padding:20px 14px 20px 20px;border-right:1px solid var(--border-card)}
+nav.side a{display:block;color:var(--text-secondary);text-decoration:none;padding:7px 10px;border-radius:6px;font-size:.9rem}
+nav.side a:hover{background:var(--bg-card);color:#fff}
+nav.side a.active{background:var(--bg-card-feature);color:#fff}
+nav.side .min{float:right;font-size:.75rem;color:var(--text-secondary)}
+nav.side .grp{margin:16px 10px 4px;font-size:.7rem;text-transform:uppercase;letter-spacing:.1em;color:var(--text-secondary)}
+main{padding:10px 36px 120px}
+section.sec{padding:44px 0 36px;border-bottom:1px solid var(--border-card)}
+section.sec[hidden]{display:none}
+.eyebrow{color:var(--text-secondary);font-size:.85rem;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px}
+.lead{font-size:1.1rem;color:#e5e9f0;max-width:60ch}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:980px){.shell{grid-template-columns:1fr}nav.side{display:none}.g2,.g3{grid-template-columns:1fr}main{padding:10px 18px 100px}}
+.card{background:var(--bg-card-dark);border:1px solid var(--border-card);border-radius:8px;padding:1.4rem}
+.card.feat{background:var(--bg-card-feature)}
+.card.sel{border:2px solid var(--accent-green)}
+.card h3{margin-bottom:.4em}
+.card p:last-child{margin-bottom:0}
+.risk{background:var(--bg-risk);border-radius:8px;padding:1.2rem 1.4rem;display:flex;gap:14px}
+.risk .t{color:var(--accent-red);font-weight:700}
+.note{background:#1d2a3d;border-left:3px solid var(--accent-blue);border-radius:0 8px 8px 0;padding:.8rem 1.1rem;margin:14px 0;color:#d6deeb}
+.unver{background:#33280f;border-left:3px solid var(--amber);border-radius:0 8px 8px 0;padding:.8rem 1.1rem;margin:14px 0}
+.unver b{color:var(--amber)}
+.tag{display:inline-block;font-size:.7rem;font-weight:700;border-radius:99px;padding:2px 9px;margin-right:6px;vertical-align:middle}
+.tag.short{background:#1a3a2a;color:var(--accent-green-light);border:1px solid var(--accent-green)}
+.tag.deep{background:#1e2433;color:var(--text-secondary);border:1px solid var(--border-card)}
+.tag.opt{background:#33280f;color:var(--amber);border:1px solid var(--amber)}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:.92rem}
+th,td{border:1px solid var(--border-card);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:var(--bg-card);color:var(--text-primary)}
+td:first-child{background:var(--bg-card-dark);font-weight:600}
+details{background:var(--bg-card-dark);border:1px solid var(--border-card);border-radius:8px;margin:10px 0}
+details>summary{cursor:pointer;padding:10px 14px;font-weight:600;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary:before{content:"\25B8";color:var(--accent-green);margin-right:8px;display:inline-block;transition:transform .15s}
+details[open]>summary:before{transform:rotate(90deg)}
+details>.body{padding:2px 16px 14px;color:#d6deeb}
+details .lbl{color:var(--accent-green);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em}
+
+/* presenter cues */
+.cue{display:none;background:#12251b;border:1px dashed var(--accent-green);border-radius:8px;padding:.7rem 1rem;margin:12px 0;font-size:.92rem}
+.cue:before{content:"PRESENTER \2022  ";color:var(--accent-green);font-weight:800;font-size:.72rem;letter-spacing:.08em}
+body.cues .cue{display:block}
+
+/* diagram */
+.flow{display:flex;gap:8px;flex-wrap:wrap;align-items:stretch;margin:14px 0}
+.node{background:var(--bg-card);border:1px solid var(--border-card);border-radius:8px;padding:10px 12px;min-width:118px;flex:1;font-size:.85rem}
+.node b{display:block;color:var(--accent-green-light);font-size:.9rem}
+.node.hl{background:var(--accent-blue);border-color:#2b5cab}
+.node.gate{background:var(--bg-card-feature);border:2px solid var(--accent-green)}
+.arrow{align-self:center;color:var(--text-secondary)}
+
+
+/* repo map */
+.repomap{background:var(--bg-secondary);border:1px solid var(--border-card);border-radius:8px;padding:14px;margin:14px 0}
+.repomap{overflow-x:auto}
+.repomap svg{width:100%;min-width:900px;height:auto;display:block}
+.repomap .bx{fill:var(--bg-card);stroke:var(--border-card);stroke-width:1.5}
+.repomap .vr{fill:rgba(28,58,110,.35);stroke:#2b5cab;stroke-width:1.5}
+.repomap .lc{fill:var(--bg-card-feature);stroke:var(--accent-green);stroke-width:1.5}
+.repomap .rm{fill:var(--bg-card-dark);stroke:var(--text-secondary);stroke-width:1.5}
+.repomap .ext{fill:none;stroke:var(--text-secondary);stroke-width:1.5;stroke-dasharray:4 4}
+.repomap .prj{fill:none;stroke:var(--accent-green);stroke-width:1.5;stroke-dasharray:7 5}
+.repomap .optb{fill:none;stroke:var(--amber);stroke-width:1.5;stroke-dasharray:5 4}
+.repomap text{fill:var(--text-primary);font-family:var(--sans);font-size:13px}
+.repomap .k{font-family:var(--mono);font-size:12px}
+.repomap .sub{fill:var(--text-secondary);font-size:12px}
+.repomap .hd{fill:var(--accent-green);font-weight:700;font-size:12px}
+.repomap .ar{stroke:var(--text-secondary);stroke-width:1.8;fill:none;marker-end:url(#ah)}
+.repomap .arg{stroke:var(--accent-green);stroke-width:2.2;fill:none;marker-end:url(#ahg)}
+.repomap .gate{fill:var(--accent-green)}
+.repomap .gt{fill:#0d1117;font-weight:800;font-size:10.5px}
+.repomap .num{fill:var(--accent-green);font-weight:800;font-size:12px}
+.repomap.noopt .opt{display:none}
+.repomap:not(.noopt) .npmtxt{display:none}
+.maptools{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;font-size:.85rem;color:var(--text-secondary)}
+.maptools label{cursor:pointer}
+.maplegend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px;font-size:.88rem;margin-top:10px}
+@media(max-width:980px){.maplegend{grid-template-columns:1fr}}
+.maplegend b{color:var(--accent-green)}
+
+/* stepper */
+.stepper{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px}
+@media(max-width:980px){.stepper{grid-template-columns:1fr}}
+.steps{display:flex;flex-direction:column;gap:6px}
+.steps button{text-align:left;background:var(--bg-card-dark);border:1px solid var(--border-card);color:var(--text-secondary);border-radius:8px;padding:9px 12px;font:inherit;font-size:.9rem;cursor:pointer}
+.steps button .n{display:inline-block;width:22px;height:22px;border-radius:50%;background:var(--bg-card);text-align:center;line-height:22px;font-size:.75rem;margin-right:8px;color:#fff}
+.steps button.on{border:2px solid var(--accent-green);color:#fff;background:var(--bg-card-feature)}
+.steps button.gate .n{background:var(--accent-green);color:#0d1117;font-weight:800}
+.stepdetail{min-height:320px}
+
+/* simulator */
+.sim{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px}
+@media(max-width:980px){.sim{grid-template-columns:1fr}}
+.sim label{display:block;font-size:.85rem;color:var(--text-secondary);margin-top:12px}
+.sim input[type=range]{width:100%;accent-color:var(--accent-green)}
+.sim .val{color:#fff;font-weight:700}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 18px}
+.chip{border-radius:8px;padding:8px 10px;font-size:.78rem;border:1px solid var(--border-card);background:var(--bg-card);min-width:88px;text-align:center}
+.chip b{display:block;font-family:var(--mono);font-size:.82rem}
+.chip.keep{border-color:var(--accent-green);background:var(--bg-card-feature)}
+.chip.del{background:var(--bg-risk);border-color:var(--accent-red);text-decoration:line-through;text-decoration-color:rgba(224,49,49,.7)}
+.chip.young{opacity:.85}
+.legend span{margin-right:14px;font-size:.8rem;color:var(--text-secondary)}
+
+/* flow phases */
+.phases{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media(max-width:980px){.phases{grid-template-columns:1fr 1fr}}
+.phase{background:var(--bg-card-dark);border:1px solid var(--border-card);border-radius:8px;padding:12px;cursor:pointer;font-size:.9rem}
+.phase.on{border:2px solid var(--accent-green);background:var(--bg-card-feature)}
+.phase .n{color:var(--accent-green);font-weight:800;font-size:.8rem}
+.rolebox{margin-top:12px}
+.pill{display:inline-block;border-radius:6px;padding:2px 8px;font-size:.78rem;font-weight:700}
+.pill.gate{background:var(--accent-green);color:#0d1117}
+.pill.adv{background:#2d3748;color:#e5e9f0}
+.pill.rep{background:var(--accent-blue);color:#fff}
+
+/* one pager */
+#onepager{background:var(--bg-secondary)}
+.op h3{color:var(--accent-green);margin-top:1.2em}
+.op table td:first-child{width:24%}
+footer.page{padding:30px 0;color:var(--text-secondary);font-size:.8rem}
+
+/* print */
+@media print{
+  :root{--bg-primary:#fff;--bg-card:#f4f6f8;--bg-card-dark:#f4f6f8;--bg-card-feature:#eaf6ee;--text-primary:#111;--text-secondary:#444;--border-card:#c7ced6;--accent-green:#1d7a35;--accent-green-light:#1d7a35}
+  body{background:#fff;color:#111;font-size:10.5pt}
+  .topbar,nav.side,.cue,footer.page{display:none!important}
+  .shell{display:block;max-width:none}
+  main{padding:0}
+  body.print-one section.sec:not(#onepager){display:none!important}
+  body.print-one #onepager{display:block!important;border:0;padding:0}
+  #onepager{background:#fff}
+  code,pre{background:#f4f6f8;color:#0a4;border-color:#c7ced6}
+  table,tr{page-break-inside:avoid}
+  h1{color:#1d7a35}
+}
+</style>
+</head>
+<body class="cues">
+
+<div class="topbar">
+  <span class="brand">DevSecOps on the JFrog Platform</span>
+  <span class="muted" style="font-size:.85rem">A working walkthrough</span>
+  <span class="spacer"></span>
+  <span class="seg" id="pathSeg" role="group" aria-label="Path">
+    <button data-path="short">Short path &middot; ~25 min</button>
+    <button data-path="all" class="on">Everything</button>
+  </span>
+  <button class="btn" id="cueBtn" aria-pressed="true">Presenter cues: on</button>
+  <button class="btn" id="printBtn">Print one-pager</button>
+</div>
+
+<div class="shell">
+<nav class="side" id="nav">
+  <div class="grp">Walkthrough</div>
+  <a href="#intro" data-sec="intro">Start here<span class="min"></span></a>
+  <a href="#orient" data-sec="orient">1. Orientation<span class="min">5</span></a>
+  <a href="#shift" data-sec="shift">2. Shift left<span class="min">10</span></a>
+  <a href="#pipeline" data-sec="pipeline">3. Build, gate, promote<span class="min">15</span></a>
+  <a href="#retention" data-sec="retention">4. Retention<span class="min">10</span></a>
+  <a href="#xray" data-sec="xray">5. Xray and Snyk<span class="min">10</span></a>
+  <a href="#depart" data-sec="depart">6. Where you'd depart<span class="min">10</span></a>
+  <div class="grp">Reference</div>
+  <a href="#apptrust" data-sec="apptrust">Appendix: AppTrust</a>
+  <a href="#onepager" data-sec="onepager">Technical one-pager</a>
+  <a href="#links" data-sec="links">Links</a>
+</nav>
+
+<main>
+
+<!-- ================= INTRO ================= -->
+<section class="sec" id="intro" data-path="short all">
+  <div class="eyebrow">Companion to a live walkthrough</div>
+  <h1>Working DevSecOps on the JFrog Platform</h1>
+  <p class="lead">A small Node service, built and shipped by three GitHub Actions workflows, through repositories, an Xray gate, and image promotion that carries its provenance with it. Everything here runs today, and each choice has a stated reason and a stated alternative.</p>
+  <div class="grid g3" style="margin-top:20px">
+    <div class="card feat"><h3>What it shows</h3><p class="muted">Feedback to developers in about a minute, one blocking control on the whole build, promotion by evidence-carrying copy, and a retention policy you can preview.</p></div>
+    <div class="card"><h3>What it uses</h3><p class="muted">Artifactory, Xray (SCA), Projects, and Evidence. It does not need AppTrust or Advanced Security. One optional appendix shows what AppTrust adds.</p></div>
+    <div class="card"><h3>How to use this page</h3><p class="muted">The left menu jumps anywhere, so the conversation does not have to be linear. Each section has <i>why</i> and <i>where you'd depart</i> panels you can open or ignore.</p></div>
+  </div>
+  <div class="cue">Open with their question, not features: artifact lifetime on a single instance, and Provenance, which they just started. Say you will land on both. You have 60 minutes. Section 6 is the first to cut. Short path = sections 1, 3 and 4.</div>
+  <div class="note"><b>Honest labels.</b> Amber panels mark things that are <b>not yet verified</b> or that are <b>illustrative</b>. Everything else was run on the sandbox instance used for this demo, which is a SaaS sandbox, not your self-hosted platform.</div>
+</section>
+
+<!-- ================= 1 ORIENTATION ================= -->
+<section class="sec" id="orient" data-path="short all">
+  <div class="eyebrow"><span class="tag short">Short path</span>5 minutes</div>
+  <h2>1. Orientation</h2>
+  <p class="lead">One team, one JFrog Project, three workflows. Code goes in one end and a deployed, scanned image comes out the other.</p>
+
+  <div class="flow" aria-label="Pipeline overview">
+    <div class="node"><b>Developer</b>pushes to a <code>FEAT-*</code> branch</div><div class="arrow">&rarr;</div>
+    <div class="node hl"><b>Shift left</b>lockfile audit, report-only</div><div class="arrow">&rarr;</div>
+    <div class="node hl"><b>CI</b>build, test, publish to DEV, evidence</div><div class="arrow">&rarr;</div>
+    <div class="node gate"><b>Xray gate</b>fails on Critical</div><div class="arrow">&rarr;</div>
+    <div class="node hl"><b>Promote</b>image DEV &rarr; QA &rarr; PROD</div><div class="arrow">&rarr;</div>
+    <div class="node"><b>Deploy</b>pulled from PROD repo</div>
+  </div>
+
+
+  <h3>The repositories</h3>
+  <div class="maptools"><label><input type="checkbox" id="optToggle"> Show the npm QA and PROD repositories (created only for the optional AppTrust example)</label></div>
+  <div class="repomap noopt" id="repomap">
+  <svg viewBox="0 0 1180 440" role="img" aria-label="Repository structure: remote and local repositories grouped by a virtual repository, and the DEV to QA to PROD promotion path for Docker images">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a0aec0"/></marker>
+      <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#40c057"/></marker>
+    </defs>
+    <rect class="prj" x="150" y="8" width="1020" height="424" rx="12"/>
+    <text class="hd" x="166" y="28">Project: devsecops</text>
+    <text class="sub" x="310" y="28">one boundary for repositories, builds, policies and permissions</text>
+    <text class="sub" x="10" y="52">Upstream</text>
+    <text class="sub" x="670" y="52">Stage repositories</text>
+
+    <!-- NPM row -->
+    <rect class="ext" x="10" y="82" width="125" height="48" rx="8"/>
+    <text x="72" y="103" text-anchor="middle">npmjs.org</text><text class="sub" x="72" y="119" text-anchor="middle">public registry</text>
+    <rect class="vr" x="165" y="58" width="446" height="92" rx="10"/>
+    <text class="k" x="177" y="75">devsecops-npm-virtual</text><text class="sub" x="340" y="75">virtual: developers and CI resolve here</text>
+    <rect class="rm" x="177" y="84" width="195" height="56" rx="8"><title>Remote: caches packages from npmjs.org</title></rect>
+    <text class="k" x="274" y="107" text-anchor="middle">devsecops-npm-remote</text><text class="sub" x="274" y="124" text-anchor="middle">remote &#183; cache</text>
+    <rect class="lc" x="384" y="84" width="215" height="56" rx="8"><title>Local: where CI publishes the package (DEV stage)</title></rect>
+    <text class="k" x="491" y="107" text-anchor="middle">devsecops-npm-dev-local</text><text class="sub" x="491" y="124" text-anchor="middle">local &#183; DEV &#183; published here</text>
+    <path class="ar" d="M135 106 L175 106"/><text class="num" x="148" y="98">1</text>
+    <text class="sub npmtxt" x="670" y="104">The npm package is a build output.</text>
+    <text class="sub npmtxt" x="670" y="120">It stays in DEV and is not promoted.</text>
+    <g class="opt">
+      <rect class="optb" x="670" y="84" width="215" height="56" rx="8"/>
+      <text class="k" x="777" y="107" text-anchor="middle">devsecops-npm-qa-local</text><text class="sub" x="777" y="124" text-anchor="middle">AppTrust example only</text>
+      <rect class="optb" x="925" y="84" width="215" height="56" rx="8"/>
+      <text class="k" x="1032" y="107" text-anchor="middle">devsecops-npm-prod-local</text><text class="sub" x="1032" y="124" text-anchor="middle">AppTrust example only</text>
+    </g>
+
+    <!-- Docker row -->
+    <rect class="ext" x="10" y="290" width="125" height="48" rx="8"/>
+    <text x="72" y="311" text-anchor="middle">Docker Hub</text><text class="sub" x="72" y="327" text-anchor="middle">public registry</text>
+    <rect class="vr" x="165" y="266" width="446" height="92" rx="10"/>
+    <text class="k" x="177" y="283">devsecops-docker-virtual</text><text class="sub" x="360" y="283">virtual: Dockerfile FROM and pulls</text>
+    <rect class="rm" x="177" y="292" width="195" height="56" rx="8"><title>Remote: caches base images from Docker Hub</title></rect>
+    <text class="k" x="274" y="315" text-anchor="middle">devsecops-docker-remote</text><text class="sub" x="274" y="332" text-anchor="middle">remote &#183; cache</text>
+    <rect class="lc" x="384" y="292" width="215" height="56" rx="8"><title>Local: where CI pushes the image (DEV stage)</title></rect>
+    <text class="k" x="491" y="315" text-anchor="middle">devsecops-docker-dev-local</text><text class="sub" x="491" y="332" text-anchor="middle">local &#183; DEV &#183; pushed here</text>
+    <path class="ar" d="M135 314 L175 314"/><text class="num" x="148" y="306">1</text>
+
+    <rect class="lc" x="670" y="292" width="215" height="56" rx="8"><title>Local: QA stage</title></rect>
+    <text class="k" x="777" y="315" text-anchor="middle">devsecops-docker-qa-local</text><text class="sub" x="777" y="332" text-anchor="middle">local &#183; QA</text>
+    <rect class="lc" x="925" y="292" width="215" height="56" rx="8"><title>Local: PROD stage</title></rect>
+    <text class="k" x="1032" y="315" text-anchor="middle">devsecops-docker-prod-local</text><text class="sub" x="1032" y="332" text-anchor="middle">local &#183; PROD</text>
+
+    <path class="arg" d="M599 320 L668 320"/>
+    <rect class="gate" x="614" y="286" width="52" height="20" rx="10"/><text class="gt" x="640" y="300" text-anchor="middle">GATE</text>
+    <text class="num" x="636" y="342">3</text>
+    <path class="arg" d="M885 320 L923 320"/><text class="num" x="900" y="342">4</text>
+
+    <text class="num" x="491" y="388" text-anchor="middle">2 &#8593; CI pushes the image</text>
+
+    <path class="ar" d="M1032 348 L1032 384"/><text class="num" x="1044" y="372">5</text>
+    <rect class="bx" x="925" y="386" width="215" height="34" rx="8"/>
+    <text x="1032" y="408" text-anchor="middle">Deploy: pulls from PROD</text>
+  </svg>
+  <div class="maplegend">
+    <div><b>1</b> Remote repositories proxy and cache the public registries.</div>
+    <div><b>2</b> CI publishes to the DEV local repositories, which sit inside the virtual.</div>
+    <div><b>3</b> After the Xray gate passes, the image is promoted (copied) DEV to QA.</div>
+    <div><b>4</b> Then QA to PROD, with its signed provenance.</div>
+    <div><b>5</b> The deploy step pulls from the PROD repository.</div>
+    <div><span style="color:#2b5cab">&#9632;</span> Developers and CI always go through the <b style="color:#fff">virtual</b>: one URL, local first, then the cache.</div>
+  </div>
+  </div>
+  <div class="cue">JPD: <b>Administration &rarr; Repositories</b> with the <code>devsecops</code> project selected. Open <code>devsecops-docker-virtual</code> and show its two included repositories. Then walk the stage repos left to right. "The stage a package is in is the repository it is in."</div>
+
+  <h3>What you already know</h3>
+  <p class="muted">Repositories are the part you have used for years. The pattern here is the same one, applied to a pipeline.</p>
+  <table>
+    <tr><th>Layer</th><th>In this demo</th><th>Purpose</th></tr>
+    <tr><td>Virtual</td><td><code>devsecops-npm-virtual</code>, <code>devsecops-docker-virtual</code></td><td>One URL for developers and CI. Resolves local first, then the remote.</td></tr>
+    <tr><td>Remote</td><td><code>devsecops-npm-remote</code>, <code>devsecops-docker-remote</code></td><td>Caches upstream so builds survive an outage and Xray sees what you consume.</td></tr>
+    <tr><td>Local, per stage</td><td><code>devsecops-docker-dev-local</code>, <code>-qa-local</code>, <code>-prod-local</code>, and <code>devsecops-npm-dev-local</code></td><td>The stage a package is in is the repository it is in.</td></tr>
+  </table>
+  <p class="muted">All of it belongs to the <code>devsecops</code> <b>Project</b>, which scopes repositories, builds, policies and permissions for a team.</p>
+
+  <details><summary>Why OIDC instead of access tokens</summary><div class="body">
+    <span class="lbl">Why</span><p>GitHub proves who it is to JFrog with a short-lived token, so there is no long-lived JFrog credential stored in GitHub to rotate or leak. The one secret that remains is a private key used to sign evidence.</p>
+    <span class="lbl">Where you'd depart</span><p>A self-hosted platform must be reachable from GitHub for this to work. If it is not, use self-hosted runners, or fall back to scoped tokens with a rotation plan.</p></div></details>
+  <details><summary>Why one Project</summary><div class="body">
+    <span class="lbl">Why</span><p>It gives a team its own boundary for repositories, builds, policies and permissions.</p>
+    <span class="lbl">Where you'd depart</span><p>Consolidating many teams onto one instance usually means one Project each, which is also how retention and quotas stay per team. See section 4.</p></div></details>
+
+  <div class="cue">JPD: <b>Administration &rarr; Projects</b>, then the <code>devsecops</code> project, then its repositories. Keep this under two minutes; they know Artifactory. Point at the stage-named repos and say "stage = repository".</div>
+</section>
+
+<!-- ================= 2 SHIFT LEFT ================= -->
+<section class="sec" id="shift" data-path="all">
+  <div class="eyebrow"><span class="tag deep">Deep dive</span>10 minutes</div>
+  <h2>2. Shift left: feedback in about a minute</h2>
+  <p class="lead">A developer pushes a branch and gets dependency findings quickly, before any build exists.</p>
+
+  <pre><span class="w">jf audit --sca --project devsecops --extended-table --fail=false</span></pre>
+  <ul class="sq">
+    <li>It reads the committed <code>package-lock.json</code>. No install, no image, no build-info.</li>
+    <li>It is <b>report-only</b>. Teams see the noise before anyone decides what should block.</li>
+    <li>Findings appear in the workflow log and in Xray.</li>
+  </ul>
+  <details><summary>Why report-only, and when to switch</summary><div class="body">
+    <span class="lbl">Why</span><p>Turning blocking on first teaches teams to bypass the tool. Observing first lets you tune the policy against real findings.</p>
+    <span class="lbl">Where you'd depart</span><p>Change <code>--fail=false</code> to <code>--fail=true</code> once the findings are triaged. For pull-request comments and differential scanning, Frogbot is the usual addition.</p></div></details>
+  <details><summary>Why lockfile-only</summary><div class="body">
+    <span class="lbl">Why</span><p>Speed. It needs no build, so the answer arrives while the developer is still looking at the change.</p>
+    <span class="lbl">Where you'd depart</span><p>It cannot see what is in the container image or what a build resolves at install time. Those are covered later, at the gate.</p></div></details>
+  <div class="cue">GitHub: <b>Actions &rarr; Shift Left Security</b>, open a run, show the findings table in the log. JPD: <b>Xray &rarr; Scans List</b> if you want the Xray side. Say plainly it does not block.</div>
+</section>
+
+<!-- ================= 3 PIPELINE ================= -->
+<section class="sec" id="pipeline" data-path="short all">
+  <div class="eyebrow"><span class="tag short">Short path</span>15 minutes</div>
+  <h2>3. Build, gate, promote, and provenance</h2>
+  <p class="lead">Click through the steps in order, or jump to the one you are being asked about.</p>
+
+  <div class="stepper">
+    <div class="steps" id="steps"></div>
+    <div class="card stepdetail" id="stepdetail"></div>
+  </div>
+
+  <h3 style="margin-top:34px">The blocked run</h3>
+  <div class="risk"><div style="font-size:1.6rem">&#9888;</div><div>
+    <div class="t">What the gate does</div>
+    <p style="margin:.3em 0 0">Run CI manually with <b>inject_vulnerable_dependency</b> on. It adds <code>minimist@1.2.5</code>, which carries a Critical advisory (CVE-2021-44906). Tests pass and the package is published to DEV, but the build scan fails, the job fails, and <b>Promote and Deploy never runs</b>. Nothing reaches QA or PROD.</p></div></div>
+  <div class="note"><b>Why the gate is also re-checked at promotion time.</b> The promote workflow can be run by hand for any build number. Its first step re-runs the same scan, so a build that failed cannot be promoted by running promotion manually. Promotion selects the image by <i>tag</i>, and tags are mutable, so this check ties the decision to the build.</div>
+
+  <h3>Provenance follows the image</h3>
+  <div class="grid g2">
+    <div class="card feat"><h3>What happens</h3><p>CI attests SLSA build provenance for the image. It is ingested into Artifactory as signed <b>Evidence</b> on the image. When the image is promoted, the evidence is <b>copied with it</b>.</p></div>
+    <div class="card"><h3>Why it matters</h3><p>In QA or PROD, the image's Evidence tab shows the same <code>slsa-provenance</code>, still verified. A deploy step or an auditor can verify where the PROD image came from without going back to DEV.</p></div>
+  </div>
+  <p class="muted">Verified on the sandbox, including when the image is retagged. Evidence is part of the Artifactory platform and does not require AppTrust.</p>
+  <div class="unver"><b>Not yet verified:</b> what happens to a promoted copy's evidence if the DEV image is later deleted by the cleanup policy, and the behaviour when promoting with move instead of copy. Each copy has its own evidence file, so it should survive, but this has not been tested.</div>
+
+  <details><summary>Why promote the image, and why by copy</summary><div class="body">
+    <span class="lbl">Why</span><p><code>jf rt docker-promote</code> is one built-in, server-side command per hop, and it supports retagging. The image is the deployable, so it is what moves. The npm package is a build output and stays in DEV. Copying keeps an audit trail and lets retention apply per stage.</p>
+    <span class="lbl">Where you'd depart</span><p>Use move to keep DEV small (note that <code>docker-promote</code> moves unless <code>--copy=true</code>). Use <code>jf rt copy</code> for other package types, or Release Bundles (a separate entitlement) to promote several artifacts as one release. Always pass <code>--source-tag</code>: without it, every tag of the image is promoted.</p></div></details>
+  <details><summary>Why gate on Critical only</summary><div class="body">
+    <span class="lbl">Why</span><p>It gives a real blocking control without stopping every build on day one. High and below are still recorded by an observe-only policy.</p>
+    <span class="lbl">Where you'd depart</span><p>Tighten to High, add license policies, or require that a fix is available before a finding blocks. Severity thresholds and exceptions should follow your risk requirements.</p></div></details>
+
+  <div class="cue">GitHub: <b>Actions &rarr; DevSecOps CI</b>, open a green run: show the jobs, then <b>Promote and deploy</b>. Then open the blocked run: the failed gate step and the skipped promote job. JPD: <b>Application &rarr; Artifactory &rarr; Builds &rarr; devsecops-node-api</b>; then the image in <code>devsecops-docker-prod-local</code>, its <b>Evidence</b> tab, and compare with DEV. Menu names vary a little by version.</div>
+</section>
+
+<!-- ================= 4 RETENTION ================= -->
+<section class="sec" id="retention" data-path="short all">
+  <div class="eyebrow"><span class="tag short">Short path</span>10 minutes</div>
+  <h2>4. Retention: artifact lifetime on one shared instance</h2>
+  <p class="lead">Three different mechanisms keep an instance from filling up. They are easy to confuse, so it helps to name them separately.</p>
+
+  <table>
+    <tr><th>Control</th><th>What it removes</th><th>In this demo</th></tr>
+    <tr><td>Cleanup policy</td><td>Package versions, by age, last use, or count</td><td><code>devsecops-dev-cleanup</code>: DEV npm and Docker packages in this Project older than 30 days, always keeping the 3 newest. Created <b>disabled</b>, with no schedule.</td></tr>
+    <tr><td>Build-info retention</td><td>Build records, not artifacts</td><td><code>jf rt build-discard --max-builds=20</code> at the end of CI.</td></tr>
+    <tr><td>Xray data retention</td><td>Old scan data inside Xray</td><td>A separate Xray setting. It does not delete artifacts. Check the value on your instance.</td></tr>
+  </table>
+  <p class="muted">The Project also sets a storage quota (10 GB in the demo), which is the "what happens when one team fills up" control.</p>
+
+  <h3>Preview before you delete</h3>
+  <pre><span class="w">jf api -X PUT "/artifactory/api/cleanup/packages/policies/devsecops-dev-cleanup/run?dryRun=true"</span></pre>
+  <p class="muted">A dry run reports what would be deleted and deletes nothing. The run endpoint is a <code>PUT</code>.</p>
+
+  <h3>Try the policy</h3>
+  <div class="unver"><b>Illustrative.</b> The versions and ages below are made up, to show how the two settings interact. They are not the sandbox's contents.</div>
+  <div class="sim card">
+    <div>
+      <label>Delete if older than <span class="val" id="vAge">30</span> days<input type="range" id="age" min="1" max="120" value="30"></label>
+      <label>Always keep newest <span class="val" id="vKeep">3</span> versions<input type="range" id="keep" min="0" max="10" value="3"></label>
+      <p class="muted" style="margin-top:16px;font-size:.85rem">A version is removed only if it is <b>both</b> older than the cutoff <b>and</b> outside the newest-N. Promoted copies in QA and PROD are not in scope: the policy targets DEV only.</p>
+      <p id="simSummary" style="font-weight:700"></p>
+    </div>
+    <div id="simOut"></div>
+  </div>
+  <div class="legend"><span><b style="color:var(--accent-green)">&#9632;</b> protected by keep-newest</span><span><b style="color:var(--accent-red)">&#9632;</b> would be deleted</span><span>&#9633; kept, too recent</span></div>
+
+  <details><summary>Why per-Project, and what changes with many teams</summary><div class="body">
+    <span class="lbl">Why</span><p>A project-level policy only touches that team's repositories, so one team's cleanup cannot affect another's. That is the safe way to run retention on a single consolidated instance.</p>
+    <span class="lbl">Where you'd depart</span><p>Different teams will want different ages and keep-counts, and different package types. Policies can also use last-downloaded criteria. Decide who owns each team's values before enabling anything. Platform-wide policies need admin scope.</p></div></details>
+  <details><summary>Why promoted copies are safe</summary><div class="body"><p>Promotion by copy leaves DEV intact, and the cleanup policy only targets the DEV repositories. A promoted image in QA or PROD is not eligible. That is a design decision, so if you promote by move, DEV simply holds less.</p></div></details>
+
+  <div class="unver"><b>Not yet verified:</b> the sandbox dry run was accepted, but its result list was only viewed in the UI, not captured. Confirm the output there before presenting numbers from it.</div>
+  <div class="cue">JPD: <b>Administration &rarr; Artifactory Settings &rarr; Retention Policies</b>. Open <code>devsecops-dev-cleanup</code>, show it is disabled, then show the dry-run results. Use the slider here to make the age-and-count interaction concrete, then ask how they would set values per team.</div>
+</section>
+
+<!-- ================= 5 XRAY AND SNYK ================= -->
+<section class="sec" id="xray" data-path="all">
+  <div class="eyebrow"><span class="tag deep">Deep dive</span>10 minutes</div>
+  <h2>5. Xray and Snyk: one system of record</h2>
+  <p class="lead">You do not have to choose on day one, but you should not run two systems of record for the same findings. Two tools gating the same artifact will eventually disagree, and then nobody knows which one is right.</p>
+
+  <h3>Why Xray fits at the Artifactory layer</h3>
+  <table>
+    <tr><th>Capability</th><th>What this demo shows</th><th>Your Snyk setup</th></tr>
+    <tr><td>Where scanning happens</td><td>At the repository, on the build, and at promotion, where the artifact actually lives</td><td class="muted">Confirm with your team</td></tr>
+    <tr><td>Scope of a result</td><td>One gate over the whole build: the npm package and the image together</td><td class="muted">Confirm</td></tr>
+    <tr><td>Enforcement</td><td><code>jf build-scan</code> exit code stops promotion. Re-checked at promotion.</td><td class="muted">Confirm</td></tr>
+    <tr><td>Base image noise</td><td><b>Skip base image</b> keeps inherited base-image findings out of the gate, and the informational scan still lists them</td><td class="muted">Confirm</td></tr>
+    <tr><td>Policy scope</td><td>Policies and watches scoped to a Project, so teams can differ</td><td class="muted">Confirm</td></tr>
+    <tr><td>Developer feedback</td><td>Lockfile audit in about a minute, report-only</td><td class="muted">Confirm</td></tr>
+  </table>
+  <p class="muted">This table lists only what we ran here. The right-hand column is intentionally empty: fill it in from what your team actually runs, rather than from assumptions.</p>
+
+  <h3>Skip base image, in practice</h3>
+  <p>The first run of the gate failed on Critical findings in the Alpine base image, not in the application. Turning on <b>Skip base image</b> on the gate policy excluded them, and the next fresh build passed, while the injected dependency still failed the gate with a single application-level violation. The base image is still reported by the observe-only policy, so the risk stays visible without blocking the team that does not own the base.</p>
+  <div class="unver"><b>For a self-managed instance:</b> Base Image Detection needs the SBOM service enabled, and Skip base image needs <code>shared.skipBaseImagePolicyEnabled</code> in the Xray system configuration. It applies to newly created violations. Have your admin confirm both before relying on it.</div>
+
+  <h3>Coexistence: a path, not a switch</h3>
+  <p class="muted">Pick a phase to see who does what. At every phase only one tool is the system of record.</p>
+  <div class="phases" id="phases"></div>
+  <div class="card rolebox" id="phaseDetail"></div>
+
+  <details><summary>What a pilot should prove</summary><div class="body"><ul class="sq">
+    <li>The findings you care about appear in Xray for the same artifacts.</li>
+    <li>The noise level is acceptable after policies are tuned, including base image handling.</li>
+    <li>Developers get their feedback early enough, in the IDE or from the lockfile audit.</li>
+    <li>You can name who owns policy changes, and where exceptions are recorded.</li></ul></div></details>
+  <details><summary>A short note on Curation</summary><div class="body"><p><b>Not demonstrated, and not in your current entitlement.</b> Curation sits one step earlier than Xray: it decides whether a package may be downloaded into the remote repository at all, based on policy, before it is ever cached or built. In the sandbox it blocked the injected package at install until a one-version waiver was added so that the run could reach the Xray gate. If you license it later, this is where it would go.</p></div></details>
+
+  <div class="cue">JPD: <b>Xray &rarr; Policies</b>, open <code>devsecops-critical-gate-policy</code> and show the rule action and Skip base image. Then <b>Xray &rarr; Violations</b> for the blocked run. Do not claim anything about Snyk's behaviour: ask which Snyk integrations they run today and fill the right-hand column live.</div>
+</section>
+
+<!-- ================= 6 DEPARTURES ================= -->
+<section class="sec" id="depart" data-path="all">
+  <div class="eyebrow"><span class="tag deep">Deep dive</span>10 minutes, first to cut</div>
+  <h2>6. Where you'd depart from this demo</h2>
+  <p class="lead">This is a deliberately basic design. These are the places it will bend to your environment.</p>
+  <div class="grid g2">
+    <div class="card"><h3>Deploy trigger</h3><p>Here, the deploy workflow is called from CI as a reusable workflow so the whole chain can be tested on a branch. If your deploys are a fully separate workflow, trigger it from <code>workflow_run</code> or a release tag, and let it re-check the gate by build number.</p></div>
+    <div class="card"><h3>Approvals</h3><p>The PROD job uses a GitHub Environment named <code>production</code> with no reviewers. Add required reviewers to make it a manual approval.</p></div>
+    <div class="card"><h3>Blocking policy</h3><p>Start at Critical, then tighten. Consider license policies and "fix available" conditions. Decide who can grant an exception and where it is recorded.</p></div>
+    <div class="card"><h3>Platform as code</h3><p>The setup script is idempotent shell. For a long-lived platform, the JFrog Terraform provider is the usual home for repositories, permissions and policies.</p></div>
+    <div class="card"><h3>Scale and availability</h3><p>For a self-hosted instance, sizing, high availability and Xray capacity are their own conversation. They are out of scope for this demo.</p></div>
+    <div class="card"><h3>Other package types</h3><p>The same flow applies to PyPI or Maven, with a different client. Promote with <code>jf rt copy</code> or build promotion where <code>docker-promote</code> does not apply.</p></div>
+    <div class="card"><h3>Other CI systems</h3><p>The workflow YAML is illustrative. The JFrog CLI steps (<code>jf npm</code>, <code>jf build-scan</code>, <code>jf rt docker-promote</code>) are the same in any CI.</p></div>
+    <div class="card"><h3>Release Bundles</h3><p>To promote several artifacts as one release, Release Bundles are the next step. They are a separate entitlement, so they are not used here.</p></div>
+  </div>
+  <div class="cue">Pick two or three that match what they say in the room. Skip the rest. Ask which of these already exist in their delivery process.</div>
+</section>
+
+<!-- ================= APPENDIX APPTRUST ================= -->
+<section class="sec" id="apptrust" data-path="all">
+  <div class="eyebrow"><span class="tag opt">Optional appendix</span>Not in your current entitlement</div>
+  <h2>Appendix: where AppTrust picks up</h2>
+  <p class="lead">Everything above is a complete pipeline on its own. AppTrust adds governance on top of it: a versioned release, and gates that require evidence.</p>
+  <details><summary>Show the comparison</summary><div class="body">
+  <table>
+    <tr><th></th><th>This demo</th><th>With AppTrust</th></tr>
+    <tr><td>Unit promoted</td><td>The image, selected by tag</td><td>An application version: npm package and image from one build</td></tr>
+    <tr><td>Control</td><td>The Xray gate before promotion</td><td>The gate, plus policy gates at each stage</td></tr>
+    <tr><td>Evidence</td><td>Travels with the image</td><td>Required: gates check that specific evidence exists</td></tr>
+    <tr><td>Record</td><td>Build-info</td><td>A versioned release with an evaluation per stage</td></tr>
+  </table>
+  <p>In the example, QA entry <b>warns</b> and PROD release <b>blocks</b>, and both require SLSA provenance on the image and test-results evidence on the npm package. If the test-results evidence is missing, QA entry promotes with a warning and then the PROD release is refused, so the image never reaches PROD.</p>
+  <p class="muted">Run it by starting CI manually with <code>promotion=apptrust</code>. It needs an AppTrust entitlement and the optional setup script. Treat it as a reference for what an upgrade would add.</p></div></details>
+</section>
+
+<!-- ================= ONE PAGER ================= -->
+<section class="sec" id="onepager" data-path="short all">
+  <div class="eyebrow">For technical leadership</div>
+  <h2>Technical one-pager</h2>
+  <div class="op">
+    <p class="lead" style="max-width:none">A working, minimal pipeline that scans where artifacts live, blocks promotion on one clearly-defined condition, and keeps provenance attached to what is promoted. It uses Artifactory, Xray (SCA), Projects and Evidence only.</p>
+
+    <h3>How it works</h3>
+    <ul class="sq">
+      <li>Three workflows: a report-only shift-left audit, a CI workflow that builds, publishes to DEV and gates, and a promote-and-deploy workflow that moves the image to QA and PROD.</li>
+      <li>Authentication to JFrog is GitHub OIDC. The only stored secret is an evidence signing key.</li>
+      <li>Promotion happens only if the whole-build Xray scan has no Critical findings, and the promote workflow re-checks this by build number.</li>
+      <li>The image's signed SLSA provenance is copied with it to each stage.</li>
+    </ul>
+
+    <h3>Controls and what they cost to run</h3>
+    <table>
+      <tr><th>Control</th><th>Setting</th><th>Operational cost</th></tr>
+      <tr><td>Promotion gate</td><td>Xray policy, fail build on Critical, base image skipped</td><td>Someone owns the policy and the exception process</td></tr>
+      <tr><td>Observe-only policy</td><td>High and below, reported only</td><td>Triage time; no blocking</td></tr>
+      <tr><td>Shift-left audit</td><td>Lockfile, report-only</td><td>None until you choose to block</td></tr>
+      <tr><td>Retention</td><td>Cleanup policy (DEV, 30 days, keep 3), build-info cap, Project quota</td><td>Agree values per team and review dry runs</td></tr>
+      <tr><td>Provenance</td><td>SLSA attestation as Evidence, copied on promotion</td><td>Manage the signing key</td></tr>
+    </table>
+
+    <h3>Decisions to make</h3>
+    <ul class="sq">
+      <li>What severity blocks, and who approves an exception.</li>
+      <li>Retention values per team, and who owns them.</li>
+      <li>The role of Snyk: advisory only, with one system of record for gating.</li>
+      <li>Whether PROD deploys need a manual approval.</li>
+      <li>On self-managed: the SBOM service and the Skip base image setting.</li>
+    </ul>
+
+    <h3>Limits to know</h3>
+    <ul class="sq">
+      <li>The demo runs on a SaaS sandbox, not a self-hosted platform.</li>
+      <li>Promotion selects by tag, so the gate is re-checked at promotion.</li>
+      <li>Evidence behaviour after a cleanup deletes the source image is not yet verified.</li>
+    </ul>
+  </div>
+  <button class="btn" onclick="document.getElementById('printBtn').click()">Print this page</button>
+  <p class="muted" style="font-size:.8rem">Printing is blocked inside some hosted viewers. If nothing happens, open the HTML file directly in a browser and print from there.</p>
+</section>
+
+<!-- ================= LINKS ================= -->
+<section class="sec" id="links" data-path="short all">
+  <div class="eyebrow">Reference</div>
+  <h2>Links</h2>
+  <p class="muted">Workflow pages are stable. Individual run links go stale as runs are pruned, so edit the <code>RUNS</code> list in this file's script to point at the runs you want to click on the day.</p>
+  <ul class="sq" id="linkList"></ul>
+  <footer class="page">Prepared from a working repository. Customer and personal names are intentionally not included.</footer>
+</section>
+
+</main>
+</div>
+
+<script>
+/* ---------- editable links ---------- */
+const REPO = "https://github.com/tomjfrog/jfrog-basic-implementation";
+const WORKFLOWS = [
+  ["DevSecOps CI", REPO+"/actions/workflows/devsecops.yml"],
+  ["DevSecOps Promote and Deploy", REPO+"/actions/workflows/promote.yml"],
+  ["Shift Left Security", REPO+"/actions/workflows/shift-left.yml"],
+  ["DevSecOps AppTrust Release (optional)", REPO+"/actions/workflows/apptrust.yml"],
+  ["Repository README", REPO+"#readme"]
+];
+/* Add specific runs here on the day, e.g. ["Green run", REPO+"/actions/runs/123456"] */
+const RUNS = [
+  ["First run on main (green)", REPO+"/actions/runs/49661152233"],
+  ["Blocked run: injected dependency", REPO+"/actions/runs/49639351919"]
+];
+(function(){
+  const ul = document.getElementById("linkList");
+  const add = (g, arr) => arr.forEach(([t,u]) => { const li=document.createElement("li"); li.innerHTML=g+' <a target="_blank" rel="noopener" href="'+u+'">'+t+'</a>'; ul.appendChild(li); });
+  add('<span class="muted">Workflow</span>', WORKFLOWS);
+  add('<span class="muted">Run</span>', RUNS);
+})();
+
+/* ---------- pipeline stepper ---------- */
+const STEPS = [
+ {t:"Authenticate", c:"setup-jfrog-cli (OIDC)", why:"GitHub exchanges its identity for a short-lived JFrog token. No long-lived JFrog credential is stored in GitHub.", look:"Administration &rarr; Identity Mappings / OIDC integration", dep:"Self-hosted platform must be reachable from GitHub, or use self-hosted runners."},
+ {t:"Install and test", c:"jf npm install\nnpm run test:ci", why:"npm resolves through the virtual repository, so dependencies are cached and visible to Xray, and recorded in build-info.", look:"<code>devsecops-npm-virtual</code> and the remote's cache", dep:"Add more remotes as teams or ecosystems grow."},
+ {t:"Publish to DEV and attach evidence", c:"jf npm publish\njf evd create --package-name ... --package-repo-name devsecops-npm-dev-local \\\n  --predicate-type https://jfrog.com/evidence/test-results/v1 ...", why:"The package lands in the DEV repository, with a signed test-results evidence attached to it.", look:"<code>devsecops-npm-dev-local</code>, package, Evidence tab", dep:"Evidence needs a signing key you manage. Choose where it is kept."},
+ {t:"Build the image and attest provenance", c:"docker build, docker push\nactions/attest-build-provenance", why:"The image goes to the DEV Docker repository. GitHub's SLSA attestation is ingested into Artifactory as signed Evidence on the image.", look:"<code>devsecops-docker-dev-local</code>, image, Evidence tab", dep:"Other CI systems can attach evidence with <code>jf evd create</code>."},
+ {t:"Publish build-info", c:"jf rt build-publish devsecops-node-api $BUILD --project devsecops", why:"One record ties the npm package, the image, its dependencies, the git commit and the CI environment together. The gate scans this record.", look:"Builds &rarr; <code>devsecops-node-api</code>", dep:"None needed. It is the unit everything else refers to."},
+ {t:"The gate", gate:true, c:"jf build-scan devsecops-node-api $BUILD \\\n  --project devsecops --vuln --fail=true", why:"The whole build, npm package and image, is evaluated against a policy that fails on Critical. A non-zero exit stops the workflow, so the promote job never starts.", look:"Xray &rarr; Policies and Violations", dep:"Tighten severity, add license policies, require a fix to be available. Base image findings are skipped by policy."},
+ {t:"Promote and deploy", c:"jf rt docker-promote devsecops-node-api \\\n  devsecops-docker-dev-local devsecops-docker-qa-local \\\n  --source-tag=$BUILD --copy=true", why:"The image is copied DEV to QA, then QA to PROD, with its evidence. The deploy step pulls from the PROD repository as the stand-in for a real deployment.", look:"The image in QA and PROD, Evidence tab", dep:"Required reviewers on the <code>production</code> environment turn the PROD hop into an approval."}
+];
+(function(){
+  const box=document.getElementById("steps"), det=document.getElementById("stepdetail");
+  function show(i){
+    [...box.children].forEach((b,j)=>b.classList.toggle("on",i===j));
+    const s=STEPS[i];
+    det.innerHTML = '<div class="eyebrow">Step '+(i+1)+' of '+STEPS.length+(s.gate?' &middot; the gate':'')+'</div><h3 style="font-size:1.4rem">'+s.t+'</h3>'
+     +'<pre>'+s.c.replace(/&/g,"&amp;").replace(/</g,"&lt;")+'</pre>'
+     +'<p><b>What happens.</b> '+s.why+'</p>'
+     +'<p><b>Where to look.</b> '+s.look+'</p>'
+     +'<p class="muted"><b>Where you might depart.</b> '+s.dep+'</p>'
+     +'<button class="btn" '+(i===0?'disabled':'')+' data-d="-1">&larr; Back</button> <button class="btn" '+(i===STEPS.length-1?'disabled':'')+' data-d="1">Next &rarr;</button>';
+    det.querySelectorAll("button[data-d]").forEach(b=>b.onclick=()=>show(i+ +b.dataset.d));
+  }
+  STEPS.forEach((s,i)=>{const b=document.createElement("button"); if(s.gate)b.className="gate"; b.innerHTML='<span class="n">'+(i+1)+'</span>'+s.t; b.onclick=()=>show(i); box.appendChild(b);});
+  show(0);
+})();
+
+/* ---------- retention simulator ---------- */
+(function(){
+  const DATA={ "npm packages":[2,6,11,19,28,37,52,71,95], "Docker images":[1,4,9,15,26,34,47,63,88] };
+  const age=document.getElementById("age"), keep=document.getElementById("keep");
+  const out=document.getElementById("simOut"), sum=document.getElementById("simSummary");
+  function render(){
+    const A=+age.value, K=+keep.value;
+    document.getElementById("vAge").textContent=A; document.getElementById("vKeep").textContent=K;
+    let del=0,tot=0; out.innerHTML="";
+    for(const [name,ages] of Object.entries(DATA)){
+      const sorted=[...ages].sort((a,b)=>a-b); // newest first
+      const h=document.createElement("div"); h.innerHTML='<b>'+name+'</b> <span class="muted" style="font-size:.8rem">(DEV, newest first)</span>'; out.appendChild(h);
+      const row=document.createElement("div"); row.className="chips";
+      sorted.forEach((d,i)=>{
+        tot++; const protectedByKeep=i<K; const old=d>A; const gone=old&&!protectedByKeep; if(gone)del++;
+        const c=document.createElement("div"); c.className="chip "+(gone?"del":(protectedByKeep?"keep":"young"));
+        c.innerHTML='<b>v'+(sorted.length-i)+'</b>'+d+' days'; row.appendChild(c);
+      });
+      out.appendChild(row);
+    }
+    sum.textContent=del+" of "+tot+" sample versions would be deleted.";
+  }
+  age.oninput=keep.oninput=render; render();
+})();
+
+/* ---------- coexistence phases ---------- */
+const PHASES=[
+ {n:"Phase 1", t:"Today", gate:"Snyk", body:'<p><span class="pill gate">System of record</span> Snyk, for whatever it covers today.</p><p><span class="pill rep">Xray</span> Not yet used for gating. Artifactory is already the source of every package.</p><p class="muted">Nothing changes yet. The goal of this phase is to agree what success looks like.</p>'},
+ {n:"Phase 2", t:"Xray report-only", gate:"Snyk", body:'<p><span class="pill gate">System of record</span> Snyk, still.</p><p><span class="pill rep">Xray</span> Watches and an observe-only policy on the same repositories and builds. Nothing blocks.</p><p class="muted">Two sets of findings now exist, but only one of them is authoritative, so there is no conflict to resolve in the pipeline.</p>'},
+ {n:"Phase 3", t:"Compare and tune", gate:"Snyk", body:'<p><span class="pill gate">System of record</span> Snyk, until the comparison is done.</p><p><span class="pill rep">Xray</span> Compare findings for the same artifacts over a few weeks. Tune policies, including base image handling. Decide thresholds.</p><p class="muted">Exit criteria: the findings you care about show up, noise is acceptable, and someone owns policy changes.</p>'},
+ {n:"Phase 4", t:"Cutover", gate:"Xray", body:'<p><span class="pill gate">System of record</span> Xray, at the repository, build and promotion points.</p><p><span class="pill adv">Snyk</span> Advisory only if you keep it: for example in the IDE or on pull requests. It never blocks.</p><p class="muted">Findings from the advisory tool are hints. The gate decision comes from one place.</p>'}
+];
+(function(){
+  const box=document.getElementById("phases"), det=document.getElementById("phaseDetail");
+  function show(i){[...box.children].forEach((b,j)=>b.classList.toggle("on",i===j)); det.innerHTML='<h3>'+PHASES[i].n+': '+PHASES[i].t+'</h3>'+PHASES[i].body;}
+  PHASES.forEach((p,i)=>{const d=document.createElement("div"); d.className="phase"; d.tabIndex=0; d.innerHTML='<div class="n">'+p.n.toUpperCase()+'</div><b>'+p.t+'</b><div class="muted" style="font-size:.8rem;margin-top:4px">Gate: '+p.gate+'</div>'; d.onclick=()=>show(i); d.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();show(i)}}; box.appendChild(d);});
+  show(0);
+})();
+
+
+/* ---------- repo map toggle ---------- */
+(function(){
+  const t=document.getElementById("optToggle"), m=document.getElementById("repomap");
+  if(t&&m) t.onchange=()=>{m.classList.toggle("noopt",!t.checked);};
+})();
+
+/* ---------- controls: path, cues, print, nav ---------- */
+(function(){
+  const secs=[...document.querySelectorAll("section.sec")];
+  const navLinks=[...document.querySelectorAll("#nav a")];
+  function setPath(p){
+    document.querySelectorAll("#pathSeg button").forEach(b=>b.classList.toggle("on",b.dataset.path===p));
+    secs.forEach(s=>{const ok=(s.dataset.path||"").split(" ").includes(p); s.hidden=!ok;});
+    navLinks.forEach(a=>{const s=document.getElementById(a.dataset.sec); a.style.display=(s&&s.hidden)?"none":"";});
+  }
+  document.querySelectorAll("#pathSeg button").forEach(b=>b.onclick=()=>setPath(b.dataset.path));
+  const cueBtn=document.getElementById("cueBtn");
+  cueBtn.onclick=()=>{const on=document.body.classList.toggle("cues"); cueBtn.setAttribute("aria-pressed",on); cueBtn.textContent="Presenter cues: "+(on?"on":"off");};
+  document.getElementById("printBtn").onclick=()=>{
+    const op=document.getElementById("onepager"); const wasHidden=op.hidden; op.hidden=false;
+    document.body.classList.add("print-one");
+    const done=()=>{document.body.classList.remove("print-one"); op.hidden=wasHidden; window.removeEventListener("afterprint",done);};
+    window.addEventListener("afterprint",done); window.print();
+  };
+  const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){navLinks.forEach(a=>a.classList.toggle("active",a.dataset.sec===e.target.id));}});},{rootMargin:"-30% 0px -60% 0px"});
+  secs.forEach(s=>io.observe(s));
+  setPath("all");
+})();
+</script>
+</body>
+</html>
